@@ -134,7 +134,7 @@ def test_normal_error_text_unchanged():
     assert redact.redact_text(text) == text
     err = enveloped(RuntimeError(text))
     assert str(err).startswith(text)
-    assert "[error code=ACTION_FAILED" in str(err)
+    assert "[error code=STALE_REF" in str(err)
 
 
 def test_error_envelope_redacts_secret_keeps_code():

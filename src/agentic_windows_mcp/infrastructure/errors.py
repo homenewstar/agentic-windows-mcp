@@ -33,6 +33,8 @@ input.
 
 import functools
 import inspect
+
+from agentic_windows_mcp.infrastructure.redact import redact_text
 from dataclasses import dataclass
 
 
@@ -198,6 +200,15 @@ def enveloped(exc: Exception) -> Exception:
     touch successful results (e.g. the Browser tools, whose payloads
     are JSON documents a prose suffix would corrupt — #37)."""
     code, disposition, recovery = classify_error(exc)
+    # Scrub secret values from the human text (#43 item 4); the code,
+    # prefix and prose structure stay intact for diagnosis.  Classify
+    # first so a redacted value can never change the derived code.
+    redacted = redact_text(str(exc))
+    if redacted != str(exc):
+        try:
+            exc = type(exc)(redacted)
+        except Exception:
+            exc = (ValueError if isinstance(exc, ValueError) else RuntimeError)(redacted)
     return _augment(exc, error_suffix(code, disposition, recovery))
 
 

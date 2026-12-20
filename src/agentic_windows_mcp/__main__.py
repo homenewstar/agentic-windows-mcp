@@ -5,6 +5,11 @@ from agentic_windows_mcp.infrastructure.config import (
     TraceConfig,
     validate_idle_timeout,
 )
+from agentic_windows_mcp.infrastructure.redact import (
+    install_redaction_filter,
+    register_env_secrets,
+    register_secret_values,
+)
 from agentic_windows_mcp.infrastructure import (
     AuthKeyMiddleware,
     OAuthOnlyMiddleware,
@@ -840,6 +845,11 @@ def serve(
         for name in ["uvicorn", "uvicorn.error", "uvicorn.access", "fastmcp"]:
             logging.getLogger(name).setLevel(logging.DEBUG)
 
+    # Redaction filter first (#43 item 4) so even config-load errors
+    # are scrubbed; resolved credentials register below.
+    register_env_secrets()
+    install_redaction_filter()
+
     # Load config file and merge with CLI flags (CLI wins)
     config_path = discover_config_path(config)
     try:
@@ -880,6 +890,11 @@ def serve(
     oauth_client_secret = _choose_value(
         ctx, "oauth_client_secret", oauth_client_secret, cfg.security.oauth_client_secret, None
     )
+
+    # Secret redaction (#43 item 4): register the resolved credentials
+    # and scrub log lines / tracebacks from here on.  Tool errors are
+    # redacted independently in the error envelope.
+    register_secret_values([auth_key, oauth_client_secret])
 
     cli_tools = [t.strip() for t in tools.split(",") if t.strip()] if tools else []
     cli_exclude = (

@@ -46,6 +46,8 @@ fail-soft helpers below, exactly like ``usage_metrics``.
 from __future__ import annotations
 
 import logging
+
+from agentic_windows_mcp.infrastructure.redact import redact_text
 import threading
 import time
 from dataclasses import dataclass, field
@@ -76,7 +78,7 @@ def _error_text(error: BaseException | str | None) -> Optional[str]:
         text = error
     else:
         text = f"{type(error).__name__}: {error}"
-    return text[:_ERROR_TEXT_LIMIT]
+    return redact_text(text)[:_ERROR_TEXT_LIMIT]
 
 
 @dataclass

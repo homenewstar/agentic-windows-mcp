@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from agentic_windows_mcp.tree.text import clean_label_text
+
 
 _ACTION_MAP: dict[str, str] = {
     "edit": "fill",
@@ -26,7 +28,7 @@ def truncate_context_text(value: Any, limit: int = CONTEXT_TEXT_LIMIT) -> str:
     """Normalize a context string for inline snapshot rendering."""
     if value is None:
         return ""
-    text = " ".join(str(value).replace('"', "'").split())
+    text = " ".join(clean_label_text(value).replace('"', "'").split())
     if len(text) <= limit:
         return text
     return text[: max(0, limit - 1)].rstrip() + "…"
@@ -119,7 +121,8 @@ def _node_meta_str(metadata: dict[str, Any]) -> str:
     # some producer put one in metadata anyway (defense in depth — the capture
     # side already withholds it).
     if value is not None and value not in ("", "(empty)") and not metadata.get("is_password"):
-        parts.append(f'value:"{value}"')
+        rendered = clean_label_text(value) if isinstance(value, str) else value
+        parts.append(f'value:"{rendered}"')
     # Range bounds are meaningless for most controls but essential for a slider -- without
     # them an agent knows the current value yet has no idea how far it can be moved.
     minimum, maximum = metadata.get("min"), metadata.get("max")
@@ -208,6 +211,18 @@ def _truncation_note(element_limit: int) -> str:
     )
 
 
+_CLEANED_METADATA_KEYS = ("help", "help_text", "ancestor", "dialog", "value", "shortcut")
+
+
+def _clean_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    cleaned = dict(metadata or {})
+    for key in _CLEANED_METADATA_KEYS:
+        value = cleaned.get(key)
+        if isinstance(value, str):
+            cleaned[key] = clean_label_text(value)
+    return cleaned
+
+
 # ---------------------------------------------------------------------------
 # Semantic tree — full parent-child hierarchy (Option B)
 # ---------------------------------------------------------------------------
@@ -234,6 +249,14 @@ class SemanticNode:
 
     def add_child(self, child: "SemanticNode") -> None:
         self.children.append(child)
+
+    def __post_init__(self) -> None:
+        # Snapshot text is cleaned at construction (#43 item 4) so no
+        # producer can smuggle format-character disguises into a label,
+        # window title, or context metadata.
+        self.name = clean_label_text(self.name)
+        self.window_name = clean_label_text(self.window_name)
+        self.metadata = _clean_metadata(self.metadata)
 
 
 def _format_semantic_node(node: SemanticNode) -> str:
@@ -414,6 +437,11 @@ class TreeElementNode:
     runtime_id: Optional[tuple] = None
     window_handle: int = 0
 
+    def __post_init__(self) -> None:
+        self.name = clean_label_text(self.name)
+        self.window_name = clean_label_text(self.window_name)
+        self.metadata = _clean_metadata(self.metadata)
+
     def update_from_node(self, node: "TreeElementNode"):
         self.name = node.name
         self.control_type = node.control_type
@@ -436,10 +464,18 @@ class ScrollElementNode:
     runtime_id: Optional[tuple] = None
     window_handle: int = 0
 
+    def __post_init__(self) -> None:
+        self.name = clean_label_text(self.name)
+        self.window_name = clean_label_text(self.window_name)
+        self.metadata = _clean_metadata(self.metadata)
+
 
 @dataclass
 class TextElementNode:
     text: str
+
+    def __post_init__(self) -> None:
+        self.text = clean_label_text(self.text)
 
 
 ElementNode = TreeElementNode | ScrollElementNode | TextElementNode

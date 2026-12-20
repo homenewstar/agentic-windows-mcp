@@ -11,6 +11,7 @@ from agentic_windows_mcp.vdm.core import (
 )
 from agentic_windows_mcp.desktop.views import DesktopState, Window, Browser, Status, Size, Display
 from agentic_windows_mcp.tree.views import BoundingBox, TreeElementNode, TreeState, SemanticNode
+from agentic_windows_mcp.tree.text import clean_label_text
 from PIL import ImageFont, ImageDraw, Image
 from agentic_windows_mcp.tree.service import Tree, _window_process_name
 from agentic_windows_mcp.desktop import screenshot as screenshot_capture
@@ -330,7 +331,7 @@ def find_controls_by_identity(
             continue
         try:
             live_aid = control.AutomationId or ""
-            live_name = (control.Name or "").strip()
+            live_name = clean_label_text(control.Name or "").strip()
         except Exception:
             unproven = True
             continue
@@ -359,7 +360,7 @@ def _rect_tuple(control):
 # the same way by the caller.
 
 def _q_name(ref, control):
-    return True, str(control.Name or "")
+    return True, clean_label_text(control.Name or "")
 
 
 def _q_automation_id(ref, control):
@@ -487,9 +488,13 @@ _QUERY_PREDICATES = {
 
 
 def _text_match(value, needle, exact):
+    # Both sides cleaned (#43 item 4): a disguised label matches the
+    # plain text it impersonates, and a disguised query cannot miss.
+    cleaned_value = clean_label_text(value or "")
+    cleaned_needle = clean_label_text(needle or "")
     if exact:
-        return (value or "") == needle
-    return needle.lower() in (value or "").lower()
+        return cleaned_value == cleaned_needle
+    return cleaned_needle.lower() in cleaned_value.lower()
 
 
 def _semantic_paths(root):
@@ -1470,7 +1475,7 @@ class Desktop:
             control = find_control_by_runtime_id(root, ref.runtime_id)
         if control is not None:
             try:
-                live_name = (control.Name or "").strip()
+                live_name = clean_label_text(control.Name or "").strip()
             except Exception:
                 live_name = ref.name
             if ref.name and live_name != ref.name:
@@ -1614,7 +1619,7 @@ class Desktop:
                 continue
             node = node_for(label)
             window_name = getattr(node, "window_name", "") if node else ""
-            if window and window.lower() not in window_name.lower():
+            if window and clean_label_text(window).lower() not in window_name.lower():
                 continue
             center = getattr(node, "center", None) if node else None
             path = None

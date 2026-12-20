@@ -1,7 +1,7 @@
 from __future__ import annotations
 from agentic_windows_mcp.uia import Control, ComboBoxControl, DocumentControl, CheckBoxControl, EditControl, ButtonControl, SliderControl, ScrollPattern, WindowControl, ImageControl, Rect, ExpandCollapseState, ToggleState, PatternId, PropertyId, AccessibleRoleNames, TreeScope, ControlFromHandle, UIADeadElementError, from_com_error, is_timeout_exception, TextPatternRangeEndpoint
 from agentic_windows_mcp.tree.config import INTERACTIVE_CONTROL_TYPE_NAMES, DOCUMENT_CONTROL_TYPE_NAMES, INFORMATIVE_CONTROL_TYPE_NAMES, DEFAULT_ACTIONS, INTERACTIVE_ROLES, THREAD_MAX_RETRIES, STRUCTURAL_CONTROL_TYPE_NAMES
-from agentic_windows_mcp.tree.views import TreeElementNode, ScrollElementNode, TextElementNode, Center, BoundingBox, TreeState, SemanticNode, _prune_structural, _reverse_children_order
+from agentic_windows_mcp.tree.views import TreeElementNode, ScrollElementNode, TextElementNode, Center, BoundingBox, TreeState, SemanticNode, _prune_structural, _reverse_children_order, apply_context_metadata, order_top_layer_first
 from agentic_windows_mcp.tree.cache_utils import (
     CacheRequestFactory,
     CachedControlHelper,
@@ -81,6 +81,26 @@ def _is_comtypes_variant_ord_typeerror(error: TypeError) -> bool:
         traceback_ref = traceback_ref.tb_next
 
     return False
+
+def _safe_cached_text(node: Any, attribute: str) -> str:
+    """Read a cached string property, degrading any failure to ''."""
+    try:
+        value = getattr(node, attribute)
+    except Exception:
+        return ""
+    return value.strip() if isinstance(value, str) else ""
+
+
+# Class-name fragments that mark a floating layer (popover/flyout/sheet)
+# rather than ordinary window content (issue #43 item 3).
+_TOP_LAYER_CLASS_FRAGMENTS = ("popup", "popover", "flyout", "sheet", "contextmenu")
+
+
+def _is_top_layer_surface(control_type_name: str, class_name: str) -> bool:
+    if control_type_name in {"MenuControl", "ToolTipControl"}:
+        return True
+    lowered = class_name.lower().replace(" ", "").replace("_", "")
+    return any(fragment in lowered for fragment in _TOP_LAYER_CLASS_FRAGMENTS)
 
 
 def _runtime_identity(node: Any) -> Optional[tuple[int, ...]]:
@@ -361,7 +381,7 @@ class Tree:
         return BoundingBox(left=0, top=0, right=0, bottom=0, width=0, height=0)
 
     def _append_word_nodes(self, word_elements:list[tuple[str,Rect]], reference_box:Rect, window_name:str,
-                            target_nodes:list[TreeElementNode], current_semantic_node:'Optional[SemanticNode]'=None):
+                            target_nodes:list[TreeElementNode], current_semantic_node:'Optional[SemanticNode]'=None, context_metadata:Optional[dict[str,Any]]=None):
         """Append one interactive `TreeElementNode` (control_type='Word') per (word, rect) pair."""
         for word, rect in word_elements:
             if not self.element_budget.try_consume():
@@ -376,7 +396,7 @@ class Tree:
                 'bounding_box':bounding_box,
                 'center':center,
                 'window_name':window_name,
-                'metadata':{}
+                'metadata':dict(context_metadata or {})
             })
             target_nodes.append(word_node)
             if current_semantic_node is not None:
@@ -387,7 +407,7 @@ class Tree:
                     window_name=window_name,
                     center=center,
                     bounding_box=bounding_box,
-                    metadata={},
+                    metadata=dict(context_metadata or {}),
                 ))
 
 
@@ -401,7 +421,7 @@ class Tree:
             # first_child from GetFirstChildControl() is NOT cached — use live access
             return first_child.LocalizedControlType==child_control_type
 
-    def _dom_correction(self, node:Control, dom_interactive_nodes:list[TreeElementNode], window_name:str):
+    def _dom_correction(self, node:Control, dom_interactive_nodes:list[TreeElementNode], window_name:str, context_metadata:Optional[dict[str,Any]]=None):
         if self.element_has_child_element(node,'list item','link') or self.element_has_child_element(node,'item','link') or self.element_has_child_element(node,"option","button"):
             dom_interactive_nodes.pop()
             return None
@@ -460,6 +480,9 @@ class Tree:
                             metadata['help_text']=help_text.encode('ascii', 'ignore').decode('ascii')
                     except Exception:
                         pass
+                if context_metadata:
+                    for key, value in context_metadata.items():
+                        metadata.setdefault(key, value)
                 if child.Name.strip():
                     dom_interactive_nodes.append(TreeElementNode(**{
                         'name':child.Name.strip(),
@@ -483,6 +506,9 @@ class Tree:
             is_focused=node.HasKeyboardFocus
             metadata:dict[str,Any]={}
             metadata['has_focused']=is_focused
+            if context_metadata:
+                for key, value in context_metadata.items():
+                    metadata.setdefault(key, value)
             if node.Name.strip():
                 dom_interactive_nodes.append(TreeElementNode(**{
                     'name':node.Name.strip(),
@@ -506,7 +532,11 @@ class Tree:
                     element_cache_req:Optional[Any]=None, children_cache_req:Optional[Any]=None,
                     current_semantic_node:'Optional[SemanticNode]'=None,
                     ancestor_runtime_ids:Optional[frozenset[tuple[int, ...]]]=None,
-                    window_handle:int=0):
+                    window_handle:int=0,
+                    ancestor_name:Optional[str]=None,
+                    dialog_title:Optional[str]=None,
+                    top_layer:bool=False,
+                    in_menu:bool=False):
         try:
             # Snapshot-cached nodes arrive with every property already
             # fetched by the root subtree request.  Only a node that fell
@@ -522,8 +552,50 @@ class Tree:
             # Checks to skip the nodes that are not interactive
             is_offscreen = node.CachedIsOffscreen
             control_type_name = node.CachedControlTypeName
-            # class_name = node.CachedClassName
             semantic_added = False
+
+            # Layer/context for this node and its children (#43 item 3).
+            # A child WindowControl subtree (is_dialog), an IsDialog
+            # element, a menu/tooltip, or a popup/popover/flyout/sheet
+            # surface is top-layer; everything under it inherits that.
+            # MenuItems count only inside a MenuControl, so menu-bar
+            # entries stay in the ordinary layer.  The nearest named
+            # ancestor and enclosing dialog title ride along as metadata
+            # so same-named controls can be told apart.
+            node_name = _safe_cached_text(node, 'CachedName')
+            class_name = _safe_cached_text(node, 'CachedClassName')
+            try:
+                own_is_dialog = (
+                    node.GetCachedPropertyValue(PropertyId.IsDialogProperty) is True
+                )
+            except Exception:
+                own_is_dialog = False
+            effective_dialog_title = dialog_title or (
+                node_name if (is_dialog or own_is_dialog) and node_name else None
+            )
+            effective_top_layer = bool(
+                top_layer
+                or is_dialog
+                or own_is_dialog
+                or _is_top_layer_surface(control_type_name, class_name)
+                or (in_menu and control_type_name == 'MenuItemControl')
+                or window_name == 'Context Menu'
+            )
+            child_ancestor_name = (
+                node_name
+                if node_name
+                and control_type_name != 'WindowControl'
+                and node_name != window_name
+                else ancestor_name
+            )
+            child_top_layer = effective_top_layer
+            child_in_menu = in_menu or control_type_name == 'MenuControl'
+            context_metadata = apply_context_metadata(
+                {},
+                top_layer=effective_top_layer,
+                ancestor=ancestor_name,
+                dialog=effective_dialog_title,
+            )
 
             # A provider can hand back a child whose RuntimeId equals one of its own
             # ancestors (seen with an expanded Edge <select>), which sends this recursion
@@ -564,6 +636,8 @@ class Tree:
                             metadata['horizontal_scroll_percent']=round(scroll_pattern.HorizontalScrollPercent,2) if scroll_pattern.HorizontallyScrollable else 0
                             metadata['vertical_scrollable']=scroll_pattern.VerticallyScrollable
                             metadata['vertical_scroll_percent']=round(scroll_pattern.VerticalScrollPercent,2) if scroll_pattern.VerticallyScrollable else 0
+                            for key, value in context_metadata.items():
+                                metadata.setdefault(key, value)
 
                             sem_scroll_name = name.strip() or automation_id or localized_control_type.capitalize() or "''"
                             self.element_budget.try_consume()
@@ -704,6 +778,13 @@ class Tree:
                                     metadata['help_text']=help_text.encode('ascii', 'ignore').decode('ascii')
                             except Exception:
                                 pass
+                            apply_context_metadata(
+                                metadata,
+                                top_layer=effective_top_layer,
+                                ancestor=ancestor_name,
+                                dialog=effective_dialog_title,
+                                help_text=metadata.get('help_text'),
+                            )
 
                             if isinstance(node,(ButtonControl,CheckBoxControl)):
                                 try:
@@ -851,8 +932,8 @@ class Tree:
                                 })
                                 self.element_budget.try_consume()
                                 dom_interactive_nodes.append(tree_node)
-                                self._dom_correction(node, dom_interactive_nodes, window_name)
-                                self._append_word_nodes(word_elements, self.dom_bounding_box, window_name, dom_interactive_nodes)
+                                self._dom_correction(node, dom_interactive_nodes, window_name, context_metadata=context_metadata)
+                                self._append_word_nodes(word_elements, self.dom_bounding_box, window_name, dom_interactive_nodes, context_metadata=context_metadata)
                             else:
                                 bounding_box=self.iou_bounding_box(window_bounding_box,element_bounding_box)
                                 center = bounding_box.get_center()
@@ -880,7 +961,7 @@ class Tree:
                                             metadata=dict(tree_node.metadata),
                                         ))
                                         semantic_added = True
-                                self._append_word_nodes(word_elements, window_bounding_box, window_name, interactive_nodes, current_semantic_node)
+                                self._append_word_nodes(word_elements, window_bounding_box, window_name, interactive_nodes, current_semantic_node, context_metadata=context_metadata)
 
                     # Informative Check
                     if dom_informative_nodes is not None:
@@ -950,7 +1031,7 @@ class Tree:
                         height=bounding_box.height())
                         self.dom=child
                         # enter DOM subtree
-                        self.tree_traversal(child, window_bounding_box, window_name, is_browser, interactive_nodes, scrollable_nodes, dom_interactive_nodes, dom_informative_nodes, is_dom=True, is_dialog=is_dialog, element_cache_req=element_cache_req, children_cache_req=children_cache_req, current_semantic_node=None, ancestor_runtime_ids=ancestor_runtime_ids, window_handle=window_handle)
+                        self.tree_traversal(child, window_bounding_box, window_name, is_browser, interactive_nodes, scrollable_nodes, dom_interactive_nodes, dom_informative_nodes, is_dom=True, is_dialog=is_dialog, element_cache_req=element_cache_req, children_cache_req=children_cache_req, current_semantic_node=None, ancestor_runtime_ids=ancestor_runtime_ids, window_handle=window_handle, ancestor_name=child_ancestor_name, dialog_title=effective_dialog_title, top_layer=child_top_layer, in_menu=child_in_menu)
                     # Check if the child is a dialog
                     elif isinstance(child,WindowControl):
                         if not child.CachedIsOffscreen:
@@ -970,10 +1051,10 @@ class Tree:
                                 if is_modal:
                                     interactive_nodes.clear()
                         # enter dialog subtree
-                        self.tree_traversal(child, window_bounding_box, window_name, is_browser, interactive_nodes, scrollable_nodes, dom_interactive_nodes, dom_informative_nodes, is_dom=is_dom, is_dialog=True, element_cache_req=element_cache_req, children_cache_req=children_cache_req, current_semantic_node=semantic_parent, ancestor_runtime_ids=ancestor_runtime_ids, window_handle=window_handle)
+                        self.tree_traversal(child, window_bounding_box, window_name, is_browser, interactive_nodes, scrollable_nodes, dom_interactive_nodes, dom_informative_nodes, is_dom=is_dom, is_dialog=True, element_cache_req=element_cache_req, children_cache_req=children_cache_req, current_semantic_node=semantic_parent, ancestor_runtime_ids=ancestor_runtime_ids, window_handle=window_handle, ancestor_name=child_ancestor_name, dialog_title=effective_dialog_title or _safe_cached_text(child, 'CachedName') or None, top_layer=True, in_menu=child_in_menu)
                     else:
                         # normal non-dialog children
-                        self.tree_traversal(child, window_bounding_box, window_name, is_browser, interactive_nodes, scrollable_nodes, dom_interactive_nodes, dom_informative_nodes, is_dom=is_dom, is_dialog=is_dialog, element_cache_req=element_cache_req, children_cache_req=children_cache_req, current_semantic_node=semantic_parent, ancestor_runtime_ids=ancestor_runtime_ids, window_handle=window_handle)
+                        self.tree_traversal(child, window_bounding_box, window_name, is_browser, interactive_nodes, scrollable_nodes, dom_interactive_nodes, dom_informative_nodes, is_dom=is_dom, is_dialog=is_dialog, element_cache_req=element_cache_req, children_cache_req=children_cache_req, current_semantic_node=semantic_parent, ancestor_runtime_ids=ancestor_runtime_ids, window_handle=window_handle, ancestor_name=child_ancestor_name, dialog_title=effective_dialog_title, top_layer=child_top_layer, in_menu=child_in_menu)
                 except TypeError as e:
                     if not _is_comtypes_variant_ord_typeerror(e):
                         raise
@@ -1149,12 +1230,12 @@ class Tree:
 
             if use_dom:
                 if is_browser:
-                    return (dom_interactive_nodes, scrollable_nodes, dom_informative_nodes, window_sem_node)
+                    return (order_top_layer_first(dom_interactive_nodes), order_top_layer_first(scrollable_nodes), dom_informative_nodes, window_sem_node)
                 else:
                     return ([], [], [], None)
             else:
                 interactive_nodes.extend(dom_interactive_nodes)
-                return (interactive_nodes, scrollable_nodes, dom_informative_nodes, window_sem_node)
+                return (order_top_layer_first(interactive_nodes), order_top_layer_first(scrollable_nodes), dom_informative_nodes, window_sem_node)
         except COMError as e:
             uia_exc = from_com_error(e)
             if isinstance(uia_exc, UIADeadElementError):
@@ -1260,6 +1341,8 @@ class Tree:
         )
         _reverse_children_order(root_sem_node)
         interactive_nodes.extend(dom_interactive_nodes)
+        interactive_nodes = order_top_layer_first(interactive_nodes)
+        scrollable_nodes = order_top_layer_first(scrollable_nodes)
         root_box = BoundingBox(
             left=window_bounding_box.left,
             top=window_bounding_box.top,

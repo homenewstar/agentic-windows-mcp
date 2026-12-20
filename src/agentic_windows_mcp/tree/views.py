@@ -16,12 +16,97 @@ _ACTION_MAP: dict[str, str] = {
 }
 
 
+# Context metadata (#43 item 3): help/ancestor/dialog strings are rendered
+# inline on every element line, so they are whitespace-normalized and
+# truncated to keep snapshot output size sane on dense windows.
+CONTEXT_TEXT_LIMIT = 80
+
+
+def truncate_context_text(value: Any, limit: int = CONTEXT_TEXT_LIMIT) -> str:
+    """Normalize a context string for inline snapshot rendering."""
+    if value is None:
+        return ""
+    text = " ".join(str(value).replace('"', "'").split())
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)].rstrip() + "…"
+
+
+def apply_context_metadata(
+    metadata: dict[str, Any],
+    *,
+    top_layer: bool = False,
+    ancestor: str | None = None,
+    dialog: str | None = None,
+    help_text: str | None = None,
+) -> dict[str, Any]:
+    """Attach layer/ancestor/dialog/help context to a node's metadata.
+
+    Only present values are recorded, so absence stays absence (tests and
+    consumers distinguish "no dialog" from an empty dialog title).  The
+    legacy ``help_text`` key is kept alongside ``help`` for existing
+    consumers; both carry the truncated form.
+    """
+    if top_layer:
+        metadata["layer"] = "top"
+    ancestor_text = truncate_context_text(ancestor)
+    if ancestor_text:
+        metadata["ancestor"] = ancestor_text
+    dialog_text = truncate_context_text(dialog)
+    if dialog_text:
+        metadata["dialog"] = dialog_text
+    help_value = truncate_context_text(help_text)
+    if help_value:
+        metadata["help"] = help_value
+        metadata["help_text"] = help_value
+    return metadata
+
+
+def _context_meta_parts(metadata: dict[str, Any]) -> list[str]:
+    parts = []
+    if metadata.get("layer") == "top":
+        parts.append("top-layer")
+    dialog = truncate_context_text(metadata.get("dialog"))
+    if dialog:
+        parts.append(f'dialog:"{dialog}"')
+    ancestor = truncate_context_text(metadata.get("ancestor"))
+    if ancestor:
+        parts.append(f'ancestor:"{ancestor}"')
+    help_text = truncate_context_text(metadata.get("help") or metadata.get("help_text"))
+    if help_text:
+        parts.append(f'help:"{help_text}"')
+    return parts
+
+
+def order_top_layer_first(nodes: list) -> list:
+    """Stable-partition top-layer nodes first within each window group.
+
+    Menu/popover/sheet/dialog elements are what the user is interacting
+    with right now, so they lead their window's list (#43 item 3).
+    Window groups keep first-appearance order and relative order inside
+    each layer is unchanged, so identity fields ride along untouched and
+    refs minted from the ordered list resolve exactly as before.
+    """
+    windows: dict[str, list] = {}
+    for node in nodes:
+        windows.setdefault(node.window_name, []).append(node)
+    ordered: list = []
+    for window_nodes in windows.values():
+        ordered.extend(
+            node for node in window_nodes if node.metadata.get("layer") == "top"
+        )
+        ordered.extend(
+            node for node in window_nodes if node.metadata.get("layer") != "top"
+        )
+    return ordered
+
+
 def _action_for(control_type: str) -> str:
     return _ACTION_MAP.get(control_type.lower(), "click")
 
 
 def _node_meta_str(metadata: dict[str, Any]) -> str:
-    parts = []
+    parts = _context_meta_parts(metadata)
     if metadata.get("has_focused"):
         parts.append("focused")
     if metadata.get("is_password"):
@@ -55,7 +140,7 @@ def _node_meta_str(metadata: dict[str, Any]) -> str:
 
 
 def _scroll_meta_str(metadata: dict[str, Any]) -> str:
-    parts = []
+    parts = _context_meta_parts(metadata)
     if metadata.get("has_focused"):
         parts.append("focused")
     if metadata.get("vertical_scrollable"):

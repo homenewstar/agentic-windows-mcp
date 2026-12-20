@@ -81,6 +81,7 @@ SNAPSHOT_CACHE_PROPERTIES = (
     PropertyId.SelectionItemIsSelectedProperty,
     PropertyId.SelectionItemSelectionContainerProperty,
     PropertyId.WindowIsModalProperty,
+    PropertyId.IsDialogProperty,
     PropertyId.ToggleToggleStateProperty,
     PropertyId.RangeValueValueProperty,
     PropertyId.RangeValueMinimumProperty,

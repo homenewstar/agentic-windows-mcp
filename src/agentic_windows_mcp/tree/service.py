@@ -1036,7 +1036,7 @@ class Tree:
             # the provider-failure fallback inside the helper.
             node, element_cache_req, children_cache_req = _prepare_snapshot_cache(node)
 
-            if getattr(node, "_snapshot_cached", False):
+            if getattr(node, "_snapshot_cached", False) is True:
                 window_bounding_box=node.CachedBoundingRectangle
                 raw_window_name=node.CachedName
             else:
@@ -1221,7 +1221,7 @@ class Tree:
         try:
             root_name = (
                 root_control.CachedName
-                if getattr(root_control, "_snapshot_cached", False)
+                if getattr(root_control, "_snapshot_cached", False) is True
                 else root_control.Name
             ).strip()
         except Exception:
@@ -1231,12 +1231,12 @@ class Tree:
 
         window_bounding_box = (
             root_control.CachedBoundingRectangle
-            if getattr(root_control, "_snapshot_cached", False)
+            if getattr(root_control, "_snapshot_cached", False) is True
             else root_control.BoundingRectangle
         )
         root_control_type = (
             root_control.CachedLocalizedControlType
-            if getattr(root_control, "_snapshot_cached", False)
+            if getattr(root_control, "_snapshot_cached", False) is True
             else root_control.LocalizedControlType
         )
         root_sem_node = SemanticNode(

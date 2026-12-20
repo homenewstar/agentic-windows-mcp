@@ -214,7 +214,7 @@ class CachedControlHelper:
         mutated), falling back to uncached children on generic provider
         failure.
         """
-        if getattr(node, "_snapshot_cached", False):
+        if getattr(node, "_snapshot_cached", False) is True:
             try:
                 return CachedControlHelper._wrap_cached_children(
                     node.Element.GetCachedChildren(), snapshot_cached=True

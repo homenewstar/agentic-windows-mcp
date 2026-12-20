@@ -231,9 +231,15 @@ def test_health_check_records_stale_beat():
 
 
 def test_health_check_records_dead_monitor_thread():
+    # Issue #43 item 5: a definitively dead monitor thread is its own
+    # fault class (hook.monitor_dead), latched immediately without the
+    # #35 load grace — hooks/suppression/takeover are gone with it.
     owner = _HealthStubOwner(probe=lambda: True, thread_alive=False)
-    detail = _run_health_check(owner)
-    assert "monitor thread not alive" in detail
+    control_worker.run_control_worker(owner, lambda: True)
+    site, error, detail = owner.fail_open_calls[0]
+    assert site == "hook.monitor_dead"
+    assert error is None
+    assert "input monitor thread dead" in detail
 
 
 def test_health_check_records_non_interactive_desktop():

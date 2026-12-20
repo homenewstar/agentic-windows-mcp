@@ -287,6 +287,39 @@ class ControlCoordinator:
             generation = self._generation
         self.arm_visible(generation)
 
+    def _monitor_dead(self) -> bool:
+        """The input-monitor thread is definitively gone (#43 item 5).
+
+        Distinct from a stale heartbeat (load can starve a live
+        thread, #35): a dead thread means the hooks, suppression and
+        the takeover chord are gone with it, so no grace applies.
+        A never-started coordinator (no thread) and a stopping one
+        are not faults.
+        """
+        thread = self._thread
+        return bool(
+            self.enabled
+            and thread is not None
+            and not thread.is_alive()
+            and not self._stop.is_set()
+        )
+
+    def _hooks_state(self) -> dict:
+        if self._stop.is_set() or self._thread is None:
+            state = "stopped"
+        elif self._monitor_dead():
+            state = "dead"
+        elif not self._mouse_hook or not self._key_hook:
+            state = "missing"
+        else:
+            state = "ok"
+        return {
+            "state": state,
+            "monitor_alive": bool(self._thread and self._thread.is_alive()),
+            "mouse_hook": bool(self._mouse_hook),
+            "key_hook": bool(self._key_hook),
+        }
+
     def _health_locked(self, now: float) -> dict:
         """Channel health for ControlStatus (issue #8).
 
@@ -307,6 +340,7 @@ class ControlCoordinator:
             and not self._stop.is_set()
             and (
                 (self._watchdog is not None and not watchdog_alive)
+                or self._monitor_dead()
                 or (beat_age is not None and beat_age > 30.0)
                 or call_age > 120.0
             )
@@ -348,6 +382,12 @@ class ControlCoordinator:
             # recovery ladder — the health probe stays True for it, so
             # a cosmetic sub-part cannot latch the channel again.
             "indicator": self._indicator_state(),
+            # Issue #43 item 5: hook/monitor liveness as its own
+            # sub-state. "dead" is fatal for the current lease (the
+            # fail-safe latches unavailable); recovery is the existing
+            # scoped coordinator restart when health_recovery is on,
+            # never a blind in-place rehook loop on a dead pump.
+            "hooks": self._hooks_state(),
         }
 
     def set_recovery_handler(self, handler: Callable[[], str] | None) -> None:
@@ -671,6 +711,11 @@ class ControlCoordinator:
         return False
 
     def begin_call(self, name: str) -> int:
+        if self._monitor_dead() and not self._emergency:
+            self._fail_open(
+                site="hook.monitor_dead",
+                detail="input monitor thread dead; hooks, suppression and takeover chord are gone",
+            )
         if self._emergency:
             self._mark_unavailable()
         now = time.monotonic()
@@ -719,6 +764,13 @@ class ControlCoordinator:
 
     def checkpoint(self, token: int) -> None:
         with self._lock:
+            if self._monitor_dead() and not self._emergency:
+                # Fail-safe (#43 item 5): stop the lease at the next
+                # input step instead of acting without lockout/takeover.
+                self._fail_open(
+                    site="hook.monitor_dead",
+                    detail="input monitor thread dead; hooks, suppression and takeover chord are gone",
+                )
             request_closed = current_request_closed.get()
             if (
                 (request_closed is not None and request_closed.is_set())

@@ -4,6 +4,7 @@ import ctypes
 import time
 from typing import Any
 
+from agentic_windows_mcp.desktop.input_tag import AGENT_INPUT_TAG
 from agentic_windows_mcp.desktop.control_win32 import (
     _CHORD,
     _KeyHookData,
@@ -23,7 +24,11 @@ def physical_mouse(owner: Any, code: int, wparam: int, lparam: int) -> int:
     button = None
     try:
         data = ctypes.cast(lparam, ctypes.POINTER(_MouseHookData)).contents
-        if data.flags & 1:  # LL mouse injection flags.
+        if data.flags & 0x3 and int(data.dwExtraInfo) == AGENT_INPUT_TAG:
+            # Our own tagged injection stays usable (#43 item 5).
+            # Injected input WITHOUT the tag is another program's and
+            # falls through to the physical/user path below — the safe
+            # side — instead of bypassing suppression and takeover.
             return _user32.CallNextHookEx(owner._mouse_hook, code, wparam, lparam)
         valid = True
         owner._last_physical_event = time.monotonic()
@@ -67,7 +72,10 @@ def physical_key(owner: Any, code: int, wparam: int, lparam: int) -> int:
     mode_switch = False
     try:
         data = ctypes.cast(lparam, ctypes.POINTER(_KeyHookData)).contents
-        if data.flags & 0x10:  # LLKHF_INJECTED: AI SendInput stays usable.
+        if data.flags & 0x12 and int(data.dwExtraInfo) == AGENT_INPUT_TAG:
+            # LLKHF_INJECTED / LLKHF_LOWER_IL_INJECTED with our tag:
+            # the agent's own SendInput stays usable (#43 item 5).
+            # Untagged injection counts as the user (see mouse hook).
             return _user32.CallNextHookEx(owner._key_hook, code, wparam, lparam)
         owner._last_physical_event = time.monotonic()
         vk = int(data.vkCode)

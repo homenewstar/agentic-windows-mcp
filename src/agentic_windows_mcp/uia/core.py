@@ -47,6 +47,7 @@ from .enums import *  # noqa: E402
 from .enums import _INPUTUnion  # noqa: E402
 from .exceptions import from_com_error  # noqa: E402
 from .comtypes_cache import safe_get_module  # noqa: E402
+from agentic_windows_mcp.desktop.input_tag import AGENT_INPUT_TAG  # noqa: E402
 
 
 DEFAULT_UIA_CONNECTION_TIMEOUT_MS = 2000
@@ -283,7 +284,7 @@ def AbsoluteMouseEvent(buttonFlag: int, x: int, y: int) -> None:
         nx,
         ny,
         0,
-        0,
+        AGENT_INPUT_TAG,
     )
 
 
@@ -620,7 +621,7 @@ def WheelDown(
     waitTime: float.
     """
     for _i in range(wheelTimes):
-        mouse_event(MouseEventFlag.Wheel, 0, 0, -120, 0)  # WHEEL_DELTA=120
+        mouse_event(MouseEventFlag.Wheel, 0, 0, -120, AGENT_INPUT_TAG)  # WHEEL_DELTA=120
         time.sleep(interval)
     time.sleep(waitTime)
 
@@ -635,7 +636,7 @@ def WheelUp(
     waitTime: float.
     """
     for _i in range(wheelTimes):
-        mouse_event(MouseEventFlag.Wheel, 0, 0, 120, 0)  # WHEEL_DELTA=120
+        mouse_event(MouseEventFlag.Wheel, 0, 0, 120, AGENT_INPUT_TAG)  # WHEEL_DELTA=120
         time.sleep(interval)
     time.sleep(waitTime)
 
@@ -1380,8 +1381,8 @@ def SendKey(key: int, waitTime: float = OPERATION_WAIT_TIME) -> None:
     Simulate typing a key.
     key: int, a value in class `Keys`.
     """
-    keybd_event(key, 0, KeyboardEventFlag.KeyDown | KeyboardEventFlag.ExtendedKey, 0)
-    keybd_event(key, 0, KeyboardEventFlag.KeyUp | KeyboardEventFlag.ExtendedKey, 0)
+    keybd_event(key, 0, KeyboardEventFlag.KeyDown | KeyboardEventFlag.ExtendedKey, AGENT_INPUT_TAG)
+    keybd_event(key, 0, KeyboardEventFlag.KeyUp | KeyboardEventFlag.ExtendedKey, AGENT_INPUT_TAG)
     time.sleep(waitTime)
 
 
@@ -1391,7 +1392,7 @@ def PressKey(key: int, waitTime: float = OPERATION_WAIT_TIME) -> None:
     key: int, a value in class `Keys`.
     waitTime: float.
     """
-    keybd_event(key, 0, KeyboardEventFlag.KeyDown | KeyboardEventFlag.ExtendedKey, 0)
+    keybd_event(key, 0, KeyboardEventFlag.KeyDown | KeyboardEventFlag.ExtendedKey, AGENT_INPUT_TAG)
     time.sleep(waitTime)
 
 
@@ -1401,7 +1402,7 @@ def ReleaseKey(key: int, waitTime: float = OPERATION_WAIT_TIME) -> None:
     key: int, a value in class `Keys`.
     waitTime: float.
     """
-    keybd_event(key, 0, KeyboardEventFlag.KeyUp | KeyboardEventFlag.ExtendedKey, 0)
+    keybd_event(key, 0, KeyboardEventFlag.KeyUp | KeyboardEventFlag.ExtendedKey, AGENT_INPUT_TAG)
     time.sleep(waitTime)
 
 
@@ -1439,14 +1440,14 @@ def MouseInput(
     Create Win32 struct `MOUSEINPUT` for `SendInput`.
     Return `INPUT`.
     """
-    return _CreateInput(MOUSEINPUT(dx, dy, mouseData, dwFlags, time_, None))
+    return _CreateInput(MOUSEINPUT(dx, dy, mouseData, dwFlags, time_, AGENT_INPUT_TAG))
 
 
 def KeyboardInput(
     wVk: int, wScan: int, dwFlags: int = KeyboardEventFlag.KeyDown, time_: int = 0
 ) -> INPUT:
     """Create Win32 struct `KEYBDINPUT` for `SendInput`."""
-    return _CreateInput(KEYBDINPUT(wVk, wScan, dwFlags, time_, None))
+    return _CreateInput(KEYBDINPUT(wVk, wScan, dwFlags, time_, AGENT_INPUT_TAG))
 
 
 def HardwareInput(uMsg: int, param: int = 0) -> INPUT:
@@ -1803,7 +1804,7 @@ def SendKeys(
                 if not key[1] & KeyboardEventFlag.KeyUp:
                     # Record before injection: the call may raise after sending.
                     pressedKeys[key[0]] = (scanCode, key[1] | KeyboardEventFlag.KeyUp)
-                keybd_event(key[0], scanCode, key[1], 0)
+                keybd_event(key[0], scanCode, key[1], AGENT_INPUT_TAG)
                 if key[1] & KeyboardEventFlag.KeyUp:
                     pressedKeys.pop(key[0], None)
                 if debug:
@@ -1834,7 +1835,7 @@ def SendKeys(
     except BaseException:
         for vk, (scanCode, flags) in reversed(pressedKeys.items()):
             try:
-                keybd_event(vk, scanCode, flags, 0)
+                keybd_event(vk, scanCode, flags, AGENT_INPUT_TAG)
             except Exception:
                 # Attempt every release without masking the original failure.
                 pass

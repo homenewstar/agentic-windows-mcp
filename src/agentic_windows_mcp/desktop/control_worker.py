@@ -75,6 +75,24 @@ def run_control_worker(owner: Any, interactive_desktop: Callable[[], bool]) -> N
                     break
                 owner._handle(event)
             owner._handle(("tick",))
+            # Hook-death fail-safe (#43 item 5): a dead monitor thread
+            # is proof, not a load transient — no #35 grace.  The
+            # lease stops (emergency latch + ledger blocked) and the
+            # fault is named; recovery, when armed, is the existing
+            # scoped coordinator restart, never a rehook loop here.
+            monitor = getattr(owner, "_thread", None)
+            if (
+                not owner._emergency
+                and monitor is not None
+                and not monitor.is_alive()
+                and not owner._stop.is_set()
+            ):
+                owner._fail_open(
+                    site="hook.monitor_dead",
+                    detail="input monitor thread dead; hooks, suppression and takeover chord are gone",
+                )
+                owner._mark_unavailable()
+                continue
             fault = owner._fault_token
             can_recover = owner._rehook_completed is fault and not owner._rotating
             if owner._emergency and not can_recover:

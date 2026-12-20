@@ -174,6 +174,17 @@ def _fake_group(child_count=5):
     return group
 
 
+def _identity_snapshot_cache(root):
+    """Stand in for the one-request subtree cache build (issue #43 item 1).
+
+    The fake roots in this module are already shaped like cached controls;
+    marking them not snapshot-cached keeps the legacy field reads the tests
+    stubbed (Name/BoundingRectangle) on the path under test.
+    """
+    root._snapshot_cached = False
+    return root, None, None
+
+
 @pytest.fixture
 def tree_instance():
     mock_desktop = MagicMock()
@@ -253,10 +264,8 @@ class TestSubtreeCapture:
             lambda handle: SimpleNamespace(Name="Win"),
         )
         monkeypatch.setattr(
-            "agentic_windows_mcp.tree.service.CacheRequestFactory",
-            SimpleNamespace(
-                create_tree_traversal_cache=lambda: SimpleNamespace(TreeScope=0)
-            ),
+            "agentic_windows_mcp.tree.service._prepare_snapshot_cache",
+            _identity_snapshot_cache,
         )
         monkeypatch.setattr(
             "agentic_windows_mcp.tree.service.CachedControlHelper.get_cached_children",
@@ -304,10 +313,8 @@ def _subtree_rig(monkeypatch):
         lambda handle: SimpleNamespace(Name="Win"),
     )
     monkeypatch.setattr(
-        "agentic_windows_mcp.tree.service.CacheRequestFactory",
-        SimpleNamespace(
-            create_tree_traversal_cache=lambda: SimpleNamespace(TreeScope=0)
-        ),
+        "agentic_windows_mcp.tree.service._prepare_snapshot_cache",
+        _identity_snapshot_cache,
     )
 
 

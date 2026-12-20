@@ -32,173 +32,224 @@ def is_uia_dead_element_error(error: BaseException) -> bool:
     return False
 
 
+# Properties fetched for every element in a snapshot.  This is deliberately a
+# closed list: traversal reads these values from the cache, while anything not
+# listed here remains a live read at its call site.  In particular neither
+# ValuePattern.Value nor LegacyIAccessible.Value is cached.  A field's value is
+# read live only after CachedIsPassword has proved it is not a password field,
+# so a secret is never pulled into the snapshot cache merely to be discarded.
+SNAPSHOT_CACHE_PROPERTIES = (
+    # Identity and basic classification.  RuntimeId is the exact element
+    # identity used by strict ref resolution; AutomationId/name/control type
+    # are the rest of that predicate, and the native handle/process id pin the
+    # owning window without another round-trip.
+    PropertyId.NameProperty,
+    PropertyId.AutomationIdProperty,
+    PropertyId.LocalizedControlTypeProperty,
+    PropertyId.AcceleratorKeyProperty,
+    PropertyId.ClassNameProperty,
+    PropertyId.ControlTypeProperty,
+    PropertyId.RuntimeIdProperty,
+    PropertyId.NativeWindowHandleProperty,
+    PropertyId.ProcessIdProperty,
+    PropertyId.IsContentElementProperty,
+    PropertyId.FrameworkIdProperty,
+    PropertyId.ClickablePointProperty,
+    # State used for visibility and interaction checks.
+    PropertyId.IsEnabledProperty,
+    PropertyId.IsOffscreenProperty,
+    PropertyId.IsControlElementProperty,
+    PropertyId.HasKeyboardFocusProperty,
+    PropertyId.IsKeyboardFocusableProperty,
+    PropertyId.IsPasswordProperty,
+    # Layout and descriptive metadata.
+    PropertyId.BoundingRectangleProperty,
+    PropertyId.HelpTextProperty,
+    # LegacyIAccessible classification (not its Value; see above).
+    PropertyId.LegacyIAccessibleRoleProperty,
+    PropertyId.LegacyIAccessibleDefaultActionProperty,
+    PropertyId.LegacyIAccessibleStateProperty,
+    # Pattern state read during traversal.
+    PropertyId.ScrollHorizontallyScrollableProperty,
+    PropertyId.ScrollVerticallyScrollableProperty,
+    PropertyId.ScrollHorizontalScrollPercentProperty,
+    PropertyId.ScrollVerticalScrollPercentProperty,
+    PropertyId.ExpandCollapseExpandCollapseStateProperty,
+    PropertyId.SelectionCanSelectMultipleProperty,
+    PropertyId.SelectionIsSelectionRequiredProperty,
+    PropertyId.SelectionSelectionProperty,
+    PropertyId.SelectionItemIsSelectedProperty,
+    PropertyId.SelectionItemSelectionContainerProperty,
+    PropertyId.WindowIsModalProperty,
+    PropertyId.ToggleToggleStateProperty,
+    PropertyId.RangeValueValueProperty,
+    PropertyId.RangeValueMinimumProperty,
+    PropertyId.RangeValueMaximumProperty,
+)
+
+SNAPSHOT_CACHE_PATTERNS = (
+    PatternId.LegacyIAccessiblePattern,
+    PatternId.ScrollPattern,
+    PatternId.WindowPattern,
+)
+
+
 class CacheRequestFactory:
-    """Factory for creating optimized cache requests for different scenarios."""
-    
+    """Factory for the snapshot cache request and its legacy fallback."""
+
+    @staticmethod
+    def _create(scope: int) -> CacheRequest:
+        cache_request = CacheRequest()
+        cache_request.TreeScope = scope
+        for property_id in SNAPSHOT_CACHE_PROPERTIES:
+            cache_request.AddProperty(property_id)
+        for pattern_id in SNAPSHOT_CACHE_PATTERNS:
+            cache_request.AddPattern(pattern_id)
+        return cache_request
+
+    @staticmethod
+    def create_snapshot_cache() -> CacheRequest:
+        """Create the one-request cache for a whole top-level window/subtree.
+
+        ``TreeScope_Subtree`` asks UIA to cache the root and every descendant
+        in the single ``BuildUpdatedCache`` call made at the root.  Traversal
+        then walks ``GetCachedChildren`` recursively instead of issuing a
+        fresh cache build for every parent.  The element budget still bounds
+        how much of the returned tree is converted into snapshot nodes; it
+        cannot bound the provider-side fetch itself, which is the explicit
+        trade-off of the one-request design (issue #43 item 1).
+        """
+        return CacheRequestFactory._create(TreeScope.TreeScope_Subtree)
+
     @staticmethod
     def create_tree_traversal_cache() -> CacheRequest:
+        """Create the legacy element+children request used as a fallback.
+
+        Kept for providers that reject a subtree cache build and for callers
+        that explicitly build one element at a time.  It carries exactly the
+        same property/pattern set as the snapshot request, so the two paths
+        expose equivalent cached data.
         """
-        Creates a cache request optimized for tree traversal.
-        Caches all commonly accessed properties and patterns.
-        
-        This cache request is designed to minimize COM calls during
-        the tree_traversal() operation in tree/service.py.
-        
-        Returns:
-            CacheRequest configured for tree traversal
-        """
-        cache_request = CacheRequest()
-        
-        # Set scope to cache element and its children
-        # This allows us to get children with pre-cached properties
-        cache_request.TreeScope = TreeScope.TreeScope_Element | TreeScope.TreeScope_Children
-        
-        # Basic identification properties
-        cache_request.AddProperty(PropertyId.NameProperty)
-        cache_request.AddProperty(PropertyId.AutomationIdProperty)
-        cache_request.AddProperty(PropertyId.LocalizedControlTypeProperty)
-        cache_request.AddProperty(PropertyId.AcceleratorKeyProperty)
-        cache_request.AddProperty(PropertyId.ClassNameProperty)
-        cache_request.AddProperty(PropertyId.ControlTypeProperty)
-        # RuntimeId is the only exact element identity UIA offers — it is what makes
-        # deduplication sound rather than heuristic. FrameworkId ('Chrome'/'XAML'/
-        # 'Win32'/'WPF') gives per-element provider info; IsContentElement is the
-        # content-view counterpart of the already-cached IsControlElement, and
-        # ClickablePoint is absent on elements that cannot actually be clicked.
-        # These are batched into the existing BuildUpdatedCache round-trip, so they
-        # are effectively free — measured cost is below run-to-run noise.
-        cache_request.AddProperty(PropertyId.RuntimeIdProperty)
-        cache_request.AddProperty(PropertyId.IsContentElementProperty)
-        cache_request.AddProperty(PropertyId.FrameworkIdProperty)
-        cache_request.AddProperty(PropertyId.ClickablePointProperty)
-        
-        # State properties for visibility and interaction checks
-        cache_request.AddProperty(PropertyId.IsEnabledProperty)
-        cache_request.AddProperty(PropertyId.IsOffscreenProperty)
-        cache_request.AddProperty(PropertyId.IsControlElementProperty)
-        cache_request.AddProperty(PropertyId.HasKeyboardFocusProperty)
-        cache_request.AddProperty(PropertyId.IsKeyboardFocusableProperty)
-        cache_request.AddProperty(PropertyId.IsPasswordProperty)
-        
-        # Layout properties
-        cache_request.AddProperty(PropertyId.BoundingRectangleProperty)
-        cache_request.AddProperty(PropertyId.HelpTextProperty)
-        
-        # Patterns
-        cache_request.AddPattern(PatternId.LegacyIAccessiblePattern)
-        cache_request.AddPattern(PatternId.ScrollPattern)
-        cache_request.AddPattern(PatternId.WindowPattern)
-        
-        # LegacyIAccessible properties
-        cache_request.AddProperty(PropertyId.LegacyIAccessibleRoleProperty)
-        cache_request.AddProperty(PropertyId.LegacyIAccessibleValueProperty)
-        cache_request.AddProperty(PropertyId.LegacyIAccessibleDefaultActionProperty)
-        cache_request.AddProperty(PropertyId.LegacyIAccessibleStateProperty)
+        return CacheRequestFactory._create(
+            TreeScope.TreeScope_Element | TreeScope.TreeScope_Children
+        )
 
-        # Scroll properties
-        cache_request.AddProperty(PropertyId.ScrollHorizontallyScrollableProperty)
-        cache_request.AddProperty(PropertyId.ScrollVerticallyScrollableProperty)
-        cache_request.AddProperty(PropertyId.ScrollHorizontalScrollPercentProperty)
-        cache_request.AddProperty(PropertyId.ScrollVerticalScrollPercentProperty)
-
-        # ExpandCollapse properties
-        cache_request.AddProperty(PropertyId.ExpandCollapseExpandCollapseStateProperty)
-
-        # Selection properties
-        cache_request.AddProperty(PropertyId.SelectionCanSelectMultipleProperty)
-        cache_request.AddProperty(PropertyId.SelectionIsSelectionRequiredProperty)
-        cache_request.AddProperty(PropertyId.SelectionSelectionProperty)
-
-        # SelectionItem properties
-        cache_request.AddProperty(PropertyId.SelectionItemIsSelectedProperty)
-        cache_request.AddProperty(PropertyId.SelectionItemSelectionContainerProperty)
-
-        # Window properties
-        cache_request.AddProperty(PropertyId.WindowIsModalProperty)
-
-        # Toggle properties (ButtonControl, CheckBoxControl)
-        cache_request.AddProperty(PropertyId.ToggleToggleStateProperty)
-
-        # RangeValue properties (SliderControl)
-        cache_request.AddProperty(PropertyId.RangeValueValueProperty)
-        cache_request.AddProperty(PropertyId.RangeValueMinimumProperty)
-        cache_request.AddProperty(PropertyId.RangeValueMaximumProperty)
-        
-        return cache_request
 
 class CachedControlHelper:
     """Helper class for working with cached controls."""
-    
+
+    @staticmethod
+    def _wrap_cached_children(element_array, *, snapshot_cached: bool) -> list[Control]:
+        children: list[Control] = []
+        if not element_array:
+            return children
+        for i in range(element_array.Length):
+            child_control = Control.CreateControlFromElement(element_array.GetElement(i))
+            if child_control:
+                child_control._is_cached = True
+                child_control._snapshot_cached = snapshot_cached
+                children.append(child_control)
+        return children
+
+    @staticmethod
+    def build_snapshot_cache(
+        node: Control, cache_request: Optional[CacheRequest] = None
+    ) -> tuple[Control, bool]:
+        """Build the whole subtree cache at ``node`` in one UIA request.
+
+        Returns ``(root, True)`` when the subtree cache was built.  A generic
+        provider failure returns ``(node, False)`` so traversal can fall back
+        to the legacy per-parent cache builds with the same property set.
+        Dead-element and timeout failures propagate: retrying them through
+        the fallback would either resurrect a stale root or pay the same
+        provider timeout repeatedly.
+        """
+        if cache_request is None:
+            cache_request = CacheRequestFactory.create_snapshot_cache()
+        try:
+            cached_node = node.BuildUpdatedCache(cache_request)
+        except Exception as e:
+            if is_uia_dead_element_error(e) or is_timeout_exception(e):
+                raise
+            logger.debug("Snapshot subtree cache failed; using legacy cache builds: %s", e)
+            return node, False
+        cached_node._is_cached = True
+        cached_node._snapshot_cached = True
+        return cached_node, True
+
     @staticmethod
     def build_cached_control(node: Control, cache_request: Optional[CacheRequest] = None) -> Control:
         """
         Build a cached version of a control.
-        
+
         Args:
             node: The control to cache
             cache_request: Optional custom cache request. If None, uses tree traversal cache.
-        
+
         Returns:
             A control with cached properties, or the original control if caching fails
         """
         if cache_request is None:
             cache_request = CacheRequestFactory.create_tree_traversal_cache()
-        
+
         try:
             cached_node = node.BuildUpdatedCache(cache_request)
             cached_node._is_cached = True
+            cached_node._snapshot_cached = False
             return cached_node
         except Exception as e:
             logger.debug(f"Failed to build cached control: {e}")
             return node
-    
+
     @staticmethod
     def get_cached_children(node: Control, cache_request: Optional[CacheRequest] = None) -> list[Control]:
         """
         Get children with pre-cached properties.
-        
-        This is the most significant optimization - it retrieves all children
-        with their properties already cached, eliminating the need for individual
-        property access calls on each child.
-        
-        Args:
-            node: The parent control
-            cache_request: Optional custom cache request. If None, uses tree traversal cache.
-        
-        Returns:
-            List of children with cached properties
+
+        When ``node`` came from :meth:`build_snapshot_cache`, its descendants
+        are already cached by the single root request, so this only unwraps
+        ``GetCachedChildren`` and marks the children as snapshot-cached for
+        the next level.  Otherwise it performs the legacy per-parent cache
+        build (children scope only, cloned so the shared request is never
+        mutated), falling back to uncached children on generic provider
+        failure.
         """
+        if getattr(node, "_snapshot_cached", False):
+            try:
+                return CachedControlHelper._wrap_cached_children(
+                    node.Element.GetCachedChildren(), snapshot_cached=True
+                )
+            except Exception as e:
+                if is_uia_dead_element_error(e):
+                    logger.debug("UIA element is no longer available; pruning stale subtree")
+                    return []
+                if is_timeout_exception(e):
+                    raise
+                # The provider claimed a subtree cache but cannot serve the
+                # cached children.  Demote this branch to the legacy path
+                # rather than silently reporting it childless.
+                logger.debug(
+                    "Snapshot cached children unavailable; falling back to legacy cache: %s", e
+                )
+                node._snapshot_cached = False
+
         if cache_request is None:
             cache_request = CacheRequestFactory.create_tree_traversal_cache()
-            
-        # Optimization: To avoid redundant COM property fetches for the parent node,
-        # we only need the Children scope. If TreeScope_Element is omitted,
-        # UI Automation only fetches the children and their properties.
-        # We clone the request to avoid modifying shared cache request objects.
+
+        # To avoid redundant COM property fetches for the parent node, only
+        # the Children scope is needed.  When TreeScope_Element is omitted,
+        # BuildUpdatedCache returns a dummy element without valid properties,
+        # so use the raw IUIAutomationElement instead of the wrapper.
         req_clone = cache_request.Clone()
         req_clone.TreeScope = TreeScope.TreeScope_Children
-        
+
         try:
-            # Bypass `Control.CreateControlFromElement` when building the cache.
-            # When TreeScope_Element is omitted, BuildUpdatedCache returns a dummy element
-            # which does not have valid properties (like CurrentControlType), 
-            # so our python wrapper would crash. We just use the raw IUIAutomationElement.
             updated_element = node.Element.BuildUpdatedCache(req_clone.check_request)
-            element_array = updated_element.GetCachedChildren()
-            
-            children = []
-            if element_array:
-                length = element_array.Length
-                for i in range(length):
-                    child_elem = element_array.GetElement(i)
-                    child_control = Control.CreateControlFromElement(child_elem)
-                    if child_control:
-                        child_control._is_cached = True
-                        children.append(child_control)
-            
+            children = CachedControlHelper._wrap_cached_children(
+                updated_element.GetCachedChildren(), snapshot_cached=False
+            )
             logger.debug(f"Retrieved {len(children)} cached children (newly built)")
             return children
-            
         except Exception as e:
             if is_uia_dead_element_error(e):
                 logger.debug("UIA element is no longer available; pruning stale subtree")

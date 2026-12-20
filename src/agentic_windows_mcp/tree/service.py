@@ -95,6 +95,30 @@ def _runtime_identity(node: Any) -> Optional[tuple[int, ...]]:
         return None
     return parts or None
 
+
+def _prepare_snapshot_cache(root):
+    """Build one subtree cache at ``root``; return traversal cache inputs.
+
+    Success returns ``(cached_root, None, snapshot_request)``: the root is
+    already cached and every descendant is served from that one request, so
+    traversal needs no per-element cache build.  The snapshot request is
+    still passed as the children request so a branch whose cached children
+    cannot be served can demote to the legacy per-parent build with the
+    identical property set.  Generic provider failure returns the original
+    root plus the legacy element/children requests.
+    """
+    snapshot_request = CacheRequestFactory.create_snapshot_cache()
+    cached_root, snapshot_cached = CachedControlHelper.build_snapshot_cache(
+        root, snapshot_request
+    )
+    if snapshot_cached:
+        return cached_root, None, snapshot_request
+    element_cache_req = CacheRequestFactory.create_tree_traversal_cache()
+    element_cache_req.TreeScope = TreeScope.TreeScope_Element
+    children_cache_req = CacheRequestFactory.create_tree_traversal_cache()
+    return root, element_cache_req, children_cache_req
+
+
 if TYPE_CHECKING:
     from agentic_windows_mcp.desktop.service import Desktop
 
@@ -425,7 +449,7 @@ class Tree:
                         metadata['is_password']=True
                     else:
                         try:
-                            value = node.GetCachedPropertyValue(PropertyId.LegacyIAccessibleValueProperty)
+                            value = node.GetPropertyValue(PropertyId.LegacyIAccessibleValueProperty)
                             metadata['value']=value.strip() if value else '(empty)'
                         except Exception:
                             pass
@@ -484,8 +508,15 @@ class Tree:
                     ancestor_runtime_ids:Optional[frozenset[tuple[int, ...]]]=None,
                     window_handle:int=0):
         try:
-            # Build cached control if caching is enabled
-            if not hasattr(node, '_is_cached') and element_cache_req:
+            # Snapshot-cached nodes arrive with every property already
+            # fetched by the root subtree request.  Only a node that fell
+            # back to uncached children needs a legacy per-element build;
+            # create that request lazily so the one-request path stays
+            # exactly one cache build.
+            if not getattr(node, '_is_cached', False):
+                if element_cache_req is None:
+                    element_cache_req = CacheRequestFactory.create_tree_traversal_cache()
+                    element_cache_req.TreeScope = TreeScope.TreeScope_Element
                 node = CachedControlHelper.build_cached_control(node, element_cache_req)
 
             # Checks to skip the nodes that are not interactive
@@ -702,7 +733,7 @@ class Tree:
                                 # enters metadata, snapshot text, or logs.
                                 if not is_password:
                                     try:
-                                        value = node.GetCachedPropertyValue(PropertyId.LegacyIAccessibleValueProperty)
+                                        value = node.GetPropertyValue(PropertyId.LegacyIAccessibleValueProperty)
                                         metadata['value']=value.strip() if value else '(empty)'
                                         if not is_dom:
                                             words=node.GetAllWordBoundingBoxes()
@@ -738,9 +769,15 @@ class Tree:
                                         pass
 
                             if isinstance(node,ComboBoxControl):
+                                # Values are never cached (issue #43 item 1):
+                                # read live only after the cached IsPassword
+                                # flag proves this is not a secure field.
                                 try:
-                                    value = node.GetCachedPropertyValue(PropertyId.LegacyIAccessibleValueProperty)
-                                    metadata['value']=value.strip() if value else '(empty)'
+                                    if bool(node.CachedIsPassword):
+                                        metadata['is_password']=True
+                                    else:
+                                        value = node.GetPropertyValue(PropertyId.LegacyIAccessibleValueProperty)
+                                        metadata['value']=value.strip() if value else '(empty)'
                                 except Exception:
                                     pass
                                 
@@ -994,17 +1031,20 @@ class Tree:
             if not node:
                  raise RuntimeError(f"Failed to create Control from window handle {handle:#x}")
 
-            # Create fresh cache requests for this traversal session
-            element_cache_req = CacheRequestFactory.create_tree_traversal_cache()
-            element_cache_req.TreeScope = TreeScope.TreeScope_Element
+            # One subtree cache request for the whole top-level window
+            # (issue #43 item 1); legacy per-parent builds remain only as
+            # the provider-failure fallback inside the helper.
+            node, element_cache_req, children_cache_req = _prepare_snapshot_cache(node)
 
-            children_cache_req = CacheRequestFactory.create_tree_traversal_cache()
-            children_cache_req.TreeScope = TreeScope.TreeScope_Element | TreeScope.TreeScope_Children
-
-            window_bounding_box=node.BoundingRectangle
+            if getattr(node, "_snapshot_cached", False):
+                window_bounding_box=node.CachedBoundingRectangle
+                raw_window_name=node.CachedName
+            else:
+                window_bounding_box=node.BoundingRectangle
+                raw_window_name=node.Name
 
             interactive_nodes, dom_interactive_nodes, dom_informative_nodes, scrollable_nodes = [], [], [], []
-            window_name=node.Name.strip()
+            window_name=raw_window_name.strip()
             window_name=self.app_name_correction(window_name)
 
             window_sem_node: Optional[SemanticNode] = None
@@ -1166,10 +1206,9 @@ class Tree:
         self.element_budget = TreeElementBudget(resolve_max_tree_elements())
         start_time = perf_counter()
 
-        element_cache_req = CacheRequestFactory.create_tree_traversal_cache()
-        element_cache_req.TreeScope = TreeScope.TreeScope_Element
-        children_cache_req = CacheRequestFactory.create_tree_traversal_cache()
-        children_cache_req.TreeScope = TreeScope.TreeScope_Element | TreeScope.TreeScope_Children
+        root_control, element_cache_req, children_cache_req = _prepare_snapshot_cache(
+            root_control
+        )
 
         window_name = ""
         try:
@@ -1180,15 +1219,28 @@ class Tree:
             window_name = ""
         root_name = ""
         try:
-            root_name = root_control.Name.strip()
+            root_name = (
+                root_control.CachedName
+                if getattr(root_control, "_snapshot_cached", False)
+                else root_control.Name
+            ).strip()
         except Exception:
             root_name = ""
         if not window_name:
             window_name = root_name
 
-        window_bounding_box = root_control.BoundingRectangle
+        window_bounding_box = (
+            root_control.CachedBoundingRectangle
+            if getattr(root_control, "_snapshot_cached", False)
+            else root_control.BoundingRectangle
+        )
+        root_control_type = (
+            root_control.CachedLocalizedControlType
+            if getattr(root_control, "_snapshot_cached", False)
+            else root_control.LocalizedControlType
+        )
         root_sem_node = SemanticNode(
-            control_type=root_control.LocalizedControlType.title(),
+            control_type=root_control_type.title(),
             element_type="window" if isinstance(root_control, WindowControl) else "structural",
             name=root_name,
             window_name=window_name,

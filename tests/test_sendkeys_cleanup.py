@@ -4,6 +4,7 @@ import pytest
 
 from agentic_windows_mcp.uia import core
 from agentic_windows_mcp.uia.enums import KeyboardEventFlag, Keys
+from agentic_windows_mcp.desktop.input_tag import AGENT_INPUT_TAG
 
 
 @pytest.fixture
@@ -18,7 +19,7 @@ def keyboard(monkeypatch):
 
 
 def key_up(key):
-    return (key, key, KeyboardEventFlag.KeyUp | KeyboardEventFlag.ExtendedKey, 0)
+    return (key, key, KeyboardEventFlag.KeyUp | KeyboardEventFlag.ExtendedKey, AGENT_INPUT_TAG)
 
 
 @pytest.mark.parametrize("text", ["{Ctrl}{comma}", "{Ctrl}a{unknown}", "{unknown 0}"])
@@ -139,8 +140,8 @@ def test_successful_chord_keeps_existing_event_order(keyboard):
 
     down = KeyboardEventFlag.KeyDown | KeyboardEventFlag.ExtendedKey
     assert keyboard == [
-        (Keys.VK_CONTROL, Keys.VK_CONTROL, down, 0),
-        (ord("A"), ord("A"), down, 0),
+        (Keys.VK_CONTROL, Keys.VK_CONTROL, down, AGENT_INPUT_TAG),
+        (ord("A"), ord("A"), down, AGENT_INPUT_TAG),
         key_up(ord("A")),
         key_up(Keys.VK_CONTROL),
     ]

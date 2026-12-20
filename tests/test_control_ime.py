@@ -7,6 +7,7 @@ import pytest
 
 from agentic_windows_mcp.desktop import control
 from agentic_windows_mcp.desktop.control_recovery import StaleInputRecovery
+from agentic_windows_mcp.desktop.input_tag import AGENT_INPUT_TAG
 
 
 @pytest.fixture
@@ -21,9 +22,10 @@ def case(monkeypatch):
     return owner, clock, next_hook
 
 
-def send_key(owner, vk, message, scan=0x29, flags=0):
+def send_key(owner, vk, message, scan=0x29, flags=0, extra=0):
     data = control._KeyHookData()
     data.vkCode, data.scanCode, data.flags = vk, scan, flags
+    data.dwExtraInfo = extra
     return owner._physical_key(0, message, ctypes.addressof(data))
 
 
@@ -145,7 +147,7 @@ def test_mode_toggle_does_not_release_another_held_input(case, kind):
 def test_injected_mode_event_does_not_count_as_user_activity(case, vk):
     owner, _, next_hook = case
     token = owner.begin_call("Move")
-    assert send_key(owner, vk, 0x100, flags=0x10) == 0
+    assert send_key(owner, vk, 0x100, flags=0x10, extra=AGENT_INPUT_TAG) == 0
     next_hook.assert_called_once()
     assert owner._last_physical_event == 0
     assert owner._events.empty()

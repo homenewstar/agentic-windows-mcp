@@ -1654,7 +1654,7 @@ class MOUSEINPUT(ctypes.Structure):
         ("mouseData", ctypes.wintypes.DWORD),
         ("dwFlags", ctypes.wintypes.DWORD),
         ("time", ctypes.wintypes.DWORD),
-        ("dwExtraInfo", ctypes.wintypes.PULONG),
+        ("dwExtraInfo", ctypes.c_size_t)  # ULONG_PTR tag (#43 item 5),
     )
 
 
@@ -1664,7 +1664,7 @@ class KEYBDINPUT(ctypes.Structure):
         ("wScan", ctypes.wintypes.WORD),
         ("dwFlags", ctypes.wintypes.DWORD),
         ("time", ctypes.wintypes.DWORD),
-        ("dwExtraInfo", ctypes.wintypes.PULONG),
+        ("dwExtraInfo", ctypes.c_size_t)  # ULONG_PTR tag (#43 item 5),
     )
 
 

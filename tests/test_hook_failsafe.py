@@ -114,20 +114,23 @@ def test_monitor_death_stops_lease_and_records_fault(monkeypatch):
     owner._suppress = True
     owner._thread = _dead_thread()
     owner._thread_beat = time.monotonic()
-    timer = threading.Timer(1.0, owner._stop.set)
-    timer.start()
-    try:
-        control_worker.run_control_worker(owner, lambda: True)
-    finally:
-        timer.cancel()
+    captured = {}
+    mark_unavailable = owner._mark_unavailable
+
+    def capture_and_stop():
+        mark_unavailable()
+        captured.update(owner.status())
         owner._stop.set()
+
+    monkeypatch.setattr(owner, "_mark_unavailable", capture_and_stop)
+    control_worker.run_control_worker(owner, lambda: True)
     assert owner._emergency
     assert not owner._suppress
-    health = owner.status()["health"]
+    health = captured["health"]
     assert health["last_fault"]["site"] == "hook.monitor_dead"
     assert health["hooks"]["state"] == "dead"
     assert health["wedged"] is True
-    assert owner.status()["state"] == "unavailable"
+    assert captured["state"] == "unavailable"
     with pytest.raises(InputUnavailable):
         owner.input_ledger.press("key:x", lambda: None, lambda: None, lambda: False)
     with pytest.raises(control.ControlBlocked):

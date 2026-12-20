@@ -5,6 +5,7 @@ import ctypes
 import pytest
 
 from agentic_windows_mcp.desktop import control, control_hooks
+from agentic_windows_mcp.desktop.input_tag import AGENT_INPUT_TAG
 
 
 def owner_ready():
@@ -106,6 +107,7 @@ def test_injected_motion_is_not_queued(monkeypatch):
     monkeypatch.setattr(control._user32, "CallNextHookEx", lambda *args: 7)
     data = control._MouseHookData()
     data.flags = 1
+    data.dwExtraInfo = AGENT_INPUT_TAG
     data.pt.x = 50000
     assert owner._physical_mouse(0, 0x200, ctypes.addressof(data)) == 7
     assert owner._events.empty()

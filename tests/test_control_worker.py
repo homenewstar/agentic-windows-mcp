@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from agentic_windows_mcp.desktop import control, control_worker
+from agentic_windows_mcp.desktop.input_tag import AGENT_INPUT_TAG
 
 
 class ClockWake:
@@ -344,6 +345,7 @@ def test_cleanup_waiting_for_ledger_does_not_block_injected_callback(monkeypatch
     worker = threading.Thread(target=control_worker.run_control_worker, args=(owner, lambda: True))
     event = control._KeyHookData()
     event.vkCode, event.flags = 0xA0, 0x10
+    event.dwExtraInfo = AGENT_INPUT_TAG
     with owner.input_ledger._lock:
         worker.start()
         try:

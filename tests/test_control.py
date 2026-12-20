@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from agentic_windows_mcp.desktop import control
+from agentic_windows_mcp.desktop.input_tag import AGENT_INPUT_TAG
 
 
 def ready_controller() -> control.ControlCoordinator:
@@ -342,6 +343,7 @@ def test_injected_key_passes_and_queue_full_fails_open(monkeypatch):
     injected = control._KeyHookData()
     injected.vkCode = 0x41
     injected.flags = 0x10
+    injected.dwExtraInfo = AGENT_INPUT_TAG
     assert owner._physical_key(0, 0x100, ctypes.addressof(injected)) == 7
     owner._events = queue.Queue(maxsize=1)
     owner._queue(("first",))

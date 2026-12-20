@@ -18,6 +18,14 @@ def _stub_control(monkeypatch: pytest.MonkeyPatch) -> None:
     owner.input_ledger = InputLedger()
     owner.physical_mouse_down.return_value = False
     monkeypatch.setattr(service, "get_controller", lambda: owner)
+    monkeypatch.setattr(
+        Desktop, "_reaction_signature", lambda self, include_cursor=False: ("sig",)
+    )
+    monkeypatch.setattr(
+        Desktop,
+        "_wait_for_input_reaction",
+        lambda self, baseline, include_cursor=False: None,
+    )
 
 
 def test_desktop_drag_uses_explicit_start_and_duration(

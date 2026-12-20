@@ -71,6 +71,14 @@ def test_multi_select_valid_points(monkeypatch):
     click = MagicMock()
     monkeypatch.setattr(service.uia, "Click", click)
     monkeypatch.setattr(service, "sleep", lambda _s: None)
+    monkeypatch.setattr(
+        Desktop, "_reaction_signature", lambda self, include_cursor=False: ("sig",)
+    )
+    monkeypatch.setattr(
+        Desktop,
+        "_wait_for_input_reaction",
+        lambda self, baseline, include_cursor=False: None,
+    )
     desktop.multi_select(press_ctrl=True, locs=[[1, 2], (3, 4)])
     assert [c.args[:2] for c in click.call_args_list] == [(1, 2), (3, 4)]
     owner.input_ledger.press.assert_called_once()

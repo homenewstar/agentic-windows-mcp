@@ -66,6 +66,14 @@ def rig(monkeypatch: pytest.MonkeyPatch):
     sleeps: list[float] = []
     keys: list[str] = []
     monkeypatch.setattr(service, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(
+        Desktop, "_reaction_signature", lambda self, include_cursor=False: ("sig",)
+    )
+    monkeypatch.setattr(
+        Desktop,
+        "_wait_for_input_reaction",
+        lambda self, baseline, include_cursor=False: None,
+    )
     monkeypatch.setattr(service.uia, "GetVirtualScreenRect", lambda: SINGLE_MONITOR)
     monkeypatch.setattr(service.uia, "Click", lambda *a, **k: None)
     monkeypatch.setattr(

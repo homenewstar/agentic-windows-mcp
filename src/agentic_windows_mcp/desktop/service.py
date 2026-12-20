@@ -18,6 +18,7 @@ from agentic_windows_mcp.desktop.control import get_controller
 from agentic_windows_mcp.desktop import flash_overlay
 from agentic_windows_mcp.infrastructure import safe_get
 from agentic_windows_mcp.desktop import control_overlay
+from agentic_windows_mcp.desktop.frame_tracking import wait_for_reaction
 from agentic_windows_mcp.uia import integrity as uia_integrity
 from urllib.parse import urljoin
 from locale import getpreferredencoding
@@ -2002,6 +2003,10 @@ class Desktop:
         x, y = loc
         self._validate_screen_point(x, y)
         self._check_uipi_point(x, y, "Type")
+        # Reaction baseline for the clear settle (#43 item 2): sampled
+        # before the click so the focus change the click causes is the
+        # reaction the wait observes.
+        reaction_baseline = self._reaction_signature() if clear else None
         uia.Click(x, y)
         owner.record_step_current()
         # Secure fields (#15): when the click landed in a password field, the
@@ -2018,7 +2023,7 @@ class Desktop:
             owner.record_step_current()
         baseline = self._read_focused_text() if verify and not secure_target else None
         if clear:
-            sleep(0.5)
+            self._wait_for_input_reaction(reaction_baseline)
             owner.checkpoint_current()
             uia.SendKeys("{Ctrl}a", waitTime=0.05)
             owner.record_step_current()
@@ -2088,6 +2093,62 @@ class Desktop:
                         uia.SetClipboardText(prior)
                 except Exception:
                     pass
+
+    def _reaction_signature(self, *, include_cursor: bool = False) -> tuple:
+        """Non-pixel UI signature for reaction waits (#43 item 2).
+
+        Foreground window handle plus focused-element identity (runtime
+        id, automation id, control type), and optionally the cursor
+        position.  Deliberately contains no pixel data and no control
+        indicator overlay state: the overlay appearing/disappearing can
+        neither satisfy nor reset a reaction wait, and sampling never
+        touches the capture path, so the acknowledged-hide capture
+        invariant (#41) is untouched.  Any probe failure degrades that
+        component to None instead of failing the input chain.
+        """
+        try:
+            foreground = win32gui.GetForegroundWindow()
+        except Exception:
+            foreground = None
+        focused_identity = None
+        try:
+            focused = uia.GetFocusedControl()
+            if focused is not None:
+                runtime_id = focused.GetRuntimeId()
+                focused_identity = (
+                    tuple(runtime_id) if runtime_id is not None else None,
+                    focused.AutomationId,
+                    focused.ControlType,
+                )
+        except Exception:
+            focused_identity = None
+        cursor = None
+        if include_cursor:
+            try:
+                cursor = tuple(uia.GetCursorPos())
+            except Exception:
+                cursor = None
+        return (foreground, focused_identity, cursor)
+
+    def _wait_for_input_reaction(
+        self, baseline: tuple | None, *, include_cursor: bool = False
+    ):
+        """Wait for the UI to react/settle after (or before) input.
+
+        Replaces the fixed ``sleep(0.5)`` settles in the type/drag/
+        multi-select chains (#43 item 2): returns as soon as the
+        foreground/focus signature has reacted and held stable (or was
+        already quiescent), and never waits longer than the 0.5s the
+        fixed sleep used to cost.  Callers keep their existing
+        checkpoints immediately before and after, so preemption handling
+        is unchanged.
+        """
+        return wait_for_reaction(
+            baseline,
+            lambda: self._reaction_signature(include_cursor=include_cursor),
+            timeout_seconds=0.5,
+            sleep=sleep,
+        )
 
     def _focused_is_password(self) -> bool:
         """True when the focused element is a secure (password) field (#15).
@@ -2235,7 +2296,13 @@ class Desktop:
         )
         effective_duration = self._normalize_drag_duration(duration)
         owner.checkpoint_current()
-        sleep(0.5)
+        # No in-chain action precedes a drag, so this waits for the
+        # foreground/focus/cursor signature to be quiescent (or to react
+        # to whatever the previous action set in motion and then settle)
+        # instead of sleeping a fixed 0.5s (#43 item 2).
+        self._wait_for_input_reaction(
+            self._reaction_signature(include_cursor=True), include_cursor=True
+        )
         owner.checkpoint_current()
         if normalized_from_loc is None:
             cx, cy = uia.GetCursorPos()
@@ -2328,11 +2395,16 @@ class Desktop:
                     lambda: uia.ReleaseKey(uia.Keys.VK_CONTROL, waitTime=0.05),
                     lambda: owner.physical_key_down(uia.Keys.VK_CONTROL),
                 )
-            for x, y in points:
+            for index, (x, y) in enumerate(points):
                 owner.checkpoint_current()
+                reaction_baseline = self._reaction_signature()
                 uia.Click(x, y, waitTime=0.2)
                 owner.record_step_current()
-                sleep(0.5)
+                # Settle only between clicks: after the last one there is
+                # no next input to protect, so the old trailing sleep was
+                # pure latency (#43 item 2).
+                if index < len(points) - 1:
+                    self._wait_for_input_reaction(reaction_baseline)
             completed = True
         finally:
             # Same non-masking release discipline as drag (#23).

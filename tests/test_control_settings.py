@@ -152,6 +152,14 @@ def test_disabled_desktop_drag_still_injects_and_releases(monkeypatch):
     owner.start()
     monkeypatch.setattr(service, "get_controller", lambda: owner)
     monkeypatch.setattr(service, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        service.Desktop, "_reaction_signature", lambda self, include_cursor=False: ("sig",)
+    )
+    monkeypatch.setattr(
+        service.Desktop,
+        "_wait_for_input_reaction",
+        lambda self, baseline, include_cursor=False: None,
+    )
     press, release, move = Mock(), Mock(), Mock()
     monkeypatch.setattr(service.uia, "PressMouse", press)
     monkeypatch.setattr(service.uia, "ReleaseMouse", release)

@@ -169,6 +169,14 @@ def test_drag_releases_its_mouse_button_after_preemption(monkeypatch):
     owner.physical_mouse_down.return_value = False
     monkeypatch.setattr(service, "get_controller", lambda: owner)
     monkeypatch.setattr(service, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        service.Desktop, "_reaction_signature", lambda self, include_cursor=False: ("sig",)
+    )
+    monkeypatch.setattr(
+        service.Desktop,
+        "_wait_for_input_reaction",
+        lambda self, baseline, include_cursor=False: None,
+    )
     monkeypatch.setattr(service.uia, "GetCursorPos", lambda: (0, 0))
     press = Mock()
     release = Mock()
@@ -317,6 +325,14 @@ def test_takeover_between_checkpoint_and_press_injects_no_down(monkeypatch, acti
     owner.checkpoint_current.side_effect = checkpoint
     monkeypatch.setattr(service, "get_controller", lambda: owner)
     monkeypatch.setattr(service, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        service.Desktop, "_reaction_signature", lambda self, include_cursor=False: ("sig",)
+    )
+    monkeypatch.setattr(
+        service.Desktop,
+        "_wait_for_input_reaction",
+        lambda self, baseline, include_cursor=False: None,
+    )
     monkeypatch.setattr(service.uia, "GetCursorPos", lambda: (0, 0))
     key_down, mouse_down = Mock(), Mock()
     monkeypatch.setattr(service.uia, "PressKey", key_down)

@@ -129,6 +129,14 @@ def _desktop() -> Desktop:
 def _stub_control(monkeypatch, owner) -> None:
     monkeypatch.setattr(service, "get_controller", lambda: owner)
     monkeypatch.setattr(service, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        Desktop, "_reaction_signature", lambda self, include_cursor=False: ("sig",)
+    )
+    monkeypatch.setattr(
+        Desktop,
+        "_wait_for_input_reaction",
+        lambda self, baseline, include_cursor=False: None,
+    )
 
 
 def _owner(checkpoint_side_effect=None):

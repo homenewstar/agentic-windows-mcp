@@ -119,7 +119,10 @@ def test_monitor_death_stops_lease_and_records_fault(monkeypatch):
 
     def capture_and_stop():
         mark_unavailable()
-        captured.update(owner.status())
+        # status() would re-enter _mark_unavailable while emergency;
+        # snapshot directly to observe the latch-time health.
+        with owner._lock:
+            captured.update(owner._snapshot_locked(time.monotonic()))
         owner._stop.set()
 
     monkeypatch.setattr(owner, "_mark_unavailable", capture_and_stop)

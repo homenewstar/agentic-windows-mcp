@@ -1,0 +1,164 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-20T15:25:34Z",
+  "mode": "offline",
+  "environment": {
+    "platform": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+    "python": "3.14.7",
+    "machine": "x86_64",
+    "commit": "a026890404a33dfb0de1f1ddb50eacb81cab436d"
+  },
+  "results": [
+    {
+      "name": "snapshot_convert_order_render_500",
+      "kind": "measured",
+      "median_ms": 7.1358,
+      "p95_ms": 7.8187,
+      "min_ms": 6.5465,
+      "repeats": 15,
+      "details": {
+        "nodes": 500,
+        "rendered_chars": 31677,
+        "rendered_lines": 501
+      }
+    },
+    {
+      "name": "snapshot_convert_order_render_2000",
+      "kind": "measured",
+      "median_ms": 28.2168,
+      "p95_ms": 32.6524,
+      "min_ms": 27.6378,
+      "repeats": 15,
+      "details": {
+        "nodes": 2000,
+        "rendered_chars": 130331,
+        "rendered_lines": 2001
+      }
+    },
+    {
+      "name": "label_normalization",
+      "kind": "measured",
+      "median_ms": 41.931,
+      "p95_ms": 51.1141,
+      "min_ms": 41.0749,
+      "repeats": 15,
+      "details": {
+        "labels": 10000,
+        "changed": 4000,
+        "zwj_preserved": 2000
+      }
+    },
+    {
+      "name": "call_ledger_bookkeeping",
+      "kind": "measured",
+      "median_ms": 0.4742,
+      "p95_ms": 0.8515,
+      "min_ms": 0.4305,
+      "repeats": 15,
+      "details": {
+        "records": 64,
+        "recent_rendered": 64
+      }
+    },
+    {
+      "name": "reaction_wait_fast_reaction",
+      "kind": "simulated",
+      "median_ms": 0.0046,
+      "p95_ms": 0.008,
+      "min_ms": 0.0043,
+      "repeats": 200,
+      "details": {
+        "simulated_elapsed_seconds": 0.15,
+        "polls": 4,
+        "changed": true,
+        "stable": true
+      }
+    },
+    {
+      "name": "reaction_wait_quiescent",
+      "kind": "simulated",
+      "median_ms": 0.004,
+      "p95_ms": 0.0048,
+      "min_ms": 0.0038,
+      "repeats": 200,
+      "details": {
+        "simulated_elapsed_seconds": 0.1,
+        "polls": 3,
+        "changed": false,
+        "stable": true
+      }
+    },
+    {
+      "name": "reaction_wait_never_stable",
+      "kind": "simulated",
+      "median_ms": 0.0092,
+      "p95_ms": 0.0178,
+      "min_ms": 0.0088,
+      "repeats": 200,
+      "details": {
+        "simulated_elapsed_seconds": 0.5,
+        "polls": 12,
+        "changed": true,
+        "stable": false
+      }
+    }
+  ],
+  "phase_split": {
+    "source": "simulated-fixture",
+    "records": 40,
+    "gate_wait_seconds": {
+      "count": 40,
+      "median_seconds": 0.004,
+      "p95_seconds": 0.006,
+      "max_seconds": 0.006
+    },
+    "handler_seconds": {
+      "count": 40,
+      "median_seconds": 0.19,
+      "p95_seconds": 0.37,
+      "max_seconds": 0.37
+    }
+  },
+  "constants_audit": [
+    {
+      "name": "type_per_char",
+      "current": "Desktop.type: SendKeys(interval=0.04, waitTime=0.05) per character, plus 0.01 hotkey gap in SendKeys; nominal ~0.10 s/char for short/control-char text; plain text >=20 chars pastes via clipboard instead",
+      "freefall_reference": "15 ms/char typing gap measured on Windows 11 Notepad",
+      "decision": "keep",
+      "reason": "Local evidence, not vibes: the interval was already raised 0.02 -> 0.04 after observed key loss, and the scan-code queue drops characters on slower targets (#10). Freefall's 15 ms is one app (Notepad) on one machine; our short-text path must survive browsers/consoles/IDEs. Long plain text already bypasses per-key typing via paste.",
+      "open_measurement": "Live A/B on a real PC: 0.015/0.02/0.04 interval x Notepad/browser/IDE with Type verify, counting dropped/duplicated chars before any reduction."
+    },
+    {
+      "name": "shortcut_settle",
+      "current": "Desktop.shortcut: SendKeys(interval=0.01) with the default OPERATION_WAIT_TIME waitTime=0.5 s",
+      "freefall_reference": "no directly comparable shortcut settle",
+      "decision": "keep",
+      "reason": "No offline evidence separates the 0.5 s settle from app reaction time; shortening it blind risks acting on a half-open menu/dialog.",
+      "open_measurement": "Live: reaction-wait signature after shortcuts vs the fixed 0.5 s, per app class."
+    },
+    {
+      "name": "operation_wait_time",
+      "current": "OPERATION_WAIT_TIME = 0.5 s default waitTime for Click/Move/SendKey/wheel; click down/up gap 0.05 s",
+      "freefall_reference": "reaction-based waits instead of fixed settles",
+      "decision": "keep",
+      "reason": "Item 2 already converted the three input-chain settles to a 0.5 s-ceiling reaction wait; the remaining defaults are per-operation app-reaction allowances with no offline measurement behind a smaller value.",
+      "open_measurement": "Live: ledger handler_seconds split by tool plus reaction signatures to find which operations actually need the full 0.5 s."
+    },
+    {
+      "name": "reaction_wait",
+      "current": "timeout 0.5 s, poll 0.05 s, min wait 0.1 s, stable-for 0.1 s (frame_tracking.wait_for_reaction)",
+      "freefall_reference": "wait-for-screen-reaction with a ceiling",
+      "decision": "keep",
+      "reason": "Ceiling equals the fixed sleep it replaced, so the worst case cannot regress; the simulated scenarios in this harness pin the decision logic (fast/quiescent return at the 0.1 s floor, never-stable bounded at 0.5 s).",
+      "open_measurement": "Live: signature sampling cost and real reaction latencies per app; only then tune poll/min/stable."
+    },
+    {
+      "name": "type_chunk_pause",
+      "current": "48-char chunks, 0.08 s pause between chunks on the SendKeys path",
+      "freefall_reference": "none",
+      "decision": "keep",
+      "reason": "Added for observed input-queue overflow on multi-hundred-character control-char text (#10); no contrary measurement exists.",
+      "open_measurement": "Covered by the type_per_char live A/B."
+    }
+  ]
+}

@@ -216,3 +216,193 @@ def test_drag_waits_for_quiescence_before_press(monkeypatch):
         ("wait", ("sig",), True),
         ("press",),
     ]
+
+
+# --- Issue #44: the primitive layer's default 0.5s trailing settle -------
+#
+# #43 item 2 rewired the settles inside service.py, but Click/Shortcut (and
+# Type's focus click, Scroll's wheel notches) still paid OPERATION_WAIT_TIME
+# inside uia/core.py on every call: live ledger handler times clustered at
+# 0.53-0.58s (W-019). These tests pin waitTime=0 plus a reaction wait on
+# every agent input chain, with the 0.5s ceiling preserved as the bound.
+
+
+def _input_rig(monkeypatch):
+    """Desktop + owner with recorded input events and a stubbed wait."""
+    owner = Mock()
+    monkeypatch.setattr(service, "get_controller", lambda: owner)
+    monkeypatch.setattr(service.uia, "GetVirtualScreenRect", lambda: (0, 0, 1920, 1080))
+    monkeypatch.setattr(Desktop, "_check_uipi_point", lambda self, x, y, action: None)
+    monkeypatch.setattr(Desktop, "_check_uipi_foreground", lambda self, action: None)
+    events: list[tuple] = []
+    monkeypatch.setattr(
+        Desktop,
+        "_reaction_signature",
+        lambda self, include_cursor=False: events.append(("baseline",)) or ("sig",),
+    )
+    monkeypatch.setattr(
+        Desktop,
+        "_wait_for_input_reaction",
+        lambda self, baseline, include_cursor=False: events.append(("wait", baseline)),
+    )
+    return _desktop(), owner, events
+
+
+@pytest.mark.parametrize(
+    ("button", "primitive"),
+    [("left", "Click"), ("right", "RightClick"), ("middle", "MiddleClick")],
+)
+def test_click_passes_wait_time_zero_and_waits_for_reaction(
+    monkeypatch, button, primitive
+):
+    desktop, _owner, events = _input_rig(monkeypatch)
+    monkeypatch.setattr(
+        service.uia,
+        primitive,
+        lambda x, y, **kw: events.append(("input", primitive, x, y, kw)),
+    )
+    desktop.click(loc=[100, 100], button=button, clicks=1)
+    assert events == [
+        ("baseline",),
+        ("input", primitive, 100, 100, {"waitTime": 0}),
+        ("wait", ("sig",)),
+    ]
+
+
+def test_double_click_keeps_spacing_and_final_click_has_no_fixed_settle(monkeypatch):
+    desktop, _owner, events = _input_rig(monkeypatch)
+    monkeypatch.setattr(service.uia, "GetDoubleClickTime", lambda: 500)
+    monkeypatch.setattr(
+        service.uia,
+        "Click",
+        lambda x, y, **kw: events.append(("click", kw.get("waitTime"))),
+    )
+    desktop.click(loc=[100, 100], button="left", clicks=2)
+    # Inter-click spacing stays half the double-click time; the final click
+    # no longer carries the fixed 0.5s trailing settle — one reaction wait
+    # after the chain replaces it.
+    assert events == [
+        ("baseline",),
+        ("click", 0.25),
+        ("click", 0),
+        ("wait", ("sig",)),
+    ]
+
+
+def test_hover_only_click_does_not_wait(monkeypatch):
+    desktop, _owner, events = _input_rig(monkeypatch)
+    monkeypatch.setattr(
+        service.uia, "SetCursorPos", lambda x, y: events.append(("move", x, y))
+    )
+    desktop.click(loc=[100, 100], clicks=0)
+    assert events == [("move", 100, 100)]
+
+
+def test_shortcut_passes_wait_time_zero_and_waits_for_reaction(monkeypatch):
+    desktop, _owner, events = _input_rig(monkeypatch)
+    monkeypatch.setattr(
+        service.uia,
+        "SendKeys",
+        lambda text, **kw: events.append(("keys", text, kw)),
+    )
+    desktop.shortcut("ctrl+c")
+    assert events == [
+        ("baseline",),
+        ("keys", "{ctrl}c", {"interval": 0.01, "waitTime": 0}),
+        ("wait", ("sig",)),
+    ]
+
+
+def test_multi_select_clicks_have_no_fixed_settle_under_the_reaction_wait(monkeypatch):
+    desktop, _owner, events = _input_rig(monkeypatch)
+    monkeypatch.setattr(
+        service.uia,
+        "Click",
+        lambda x, y, **kw: events.append(("click", x, y, kw.get("waitTime"))),
+    )
+    desktop.multi_select(press_ctrl=False, locs=[(1, 2), (3, 4)])
+    # waitTime=0 on every click: the between-clicks reaction wait is the
+    # only settle, and there is still none after the last click.
+    assert events == [
+        ("baseline",),
+        ("click", 1, 2, 0),
+        ("wait", ("sig",)),
+        ("baseline",),
+        ("click", 3, 4, 0),
+    ]
+
+
+def test_type_focus_click_waits_for_focus_before_typing(monkeypatch):
+    desktop, _owner, events = _input_rig(monkeypatch)
+    monkeypatch.setattr(Desktop, "_focused_is_password", lambda self: False)
+    monkeypatch.setattr(
+        service.uia,
+        "Click",
+        lambda x, y, **kw: events.append(("click", x, y, kw.get("waitTime"))),
+    )
+    monkeypatch.setattr(
+        service.uia, "SendKeys", lambda text, **kw: events.append(("keys", text))
+    )
+    desktop.type(loc=(100, 100), text="hi")
+    # Even without clear, focus must land before typing: the reaction wait
+    # replaces the focus click's old fixed 0.5s trailing settle.
+    assert events[:3] == [
+        ("baseline",),
+        ("click", 100, 100, 0),
+        ("wait", ("sig",)),
+    ]
+    assert ("keys", "h") in events
+
+
+def test_scroll_notches_have_no_fixed_settle_and_wait_once(monkeypatch):
+    desktop, _owner, events = _input_rig(monkeypatch)
+    monkeypatch.setattr(service.uia, "GetCursorPos", lambda: (10, 10))
+    monkeypatch.setattr(
+        service.uia,
+        "WheelDown",
+        lambda times, **kw: events.append(("wheel", times, kw.get("waitTime"))),
+    )
+    assert desktop.scroll(direction="down", wheel_times=3) is None
+    assert events == [
+        ("baseline",),
+        ("wheel", 1, 0),
+        ("wheel", 1, 0),
+        ("wheel", 1, 0),
+        ("wait", ("sig",)),
+    ]
+
+
+def test_scroll_invalid_direction_sends_nothing_and_does_not_wait(monkeypatch):
+    desktop, _owner, events = _input_rig(monkeypatch)
+    monkeypatch.setattr(
+        service.uia,
+        "WheelDown",
+        lambda times, **kw: events.append(("wheel", times)),
+    )
+    monkeypatch.setattr(service.uia, "GetCursorPos", lambda: (10, 10))
+    assert desktop.scroll(direction="sideways", wheel_times=3) is not None
+    assert [e for e in events if e[0] in ("wheel", "wait")] == []
+
+
+def test_click_reaction_wait_keeps_the_half_second_ceiling(monkeypatch):
+    # The wait wired into click() is the same bounded wait as item 2:
+    # quiescent returns near the 0.1s floor (pinned above), and the ceiling
+    # passed down is still the 0.5s the fixed settle used to cost — never
+    # more.
+    owner = Mock()
+    monkeypatch.setattr(service, "get_controller", lambda: owner)
+    monkeypatch.setattr(service.uia, "GetVirtualScreenRect", lambda: (0, 0, 1920, 1080))
+    monkeypatch.setattr(Desktop, "_check_uipi_point", lambda self, x, y, action: None)
+    monkeypatch.setattr(
+        Desktop, "_reaction_signature", lambda self, include_cursor=False: ("sig",)
+    )
+    monkeypatch.setattr(service.uia, "Click", lambda x, y, **kw: None)
+    captured = {}
+
+    def fake_wait(baseline, sample, **kw):
+        captured.update(kw)
+        return Mock(changed=False, stable=True, elapsed_seconds=0.1, polls=3)
+
+    monkeypatch.setattr(service, "wait_for_reaction", fake_wait)
+    _desktop().click(loc=[100, 100], clicks=1)
+    assert captured["timeout_seconds"] == 0.5

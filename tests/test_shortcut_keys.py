@@ -48,11 +48,21 @@ def test_shortcut_rejects_before_any_input(monkeypatch):
     desktop, _ = _desktop(monkeypatch)
     send = MagicMock()
     monkeypatch.setattr(service.uia, "SendKeys", send)
+    monkeypatch.setattr(
+        Desktop, "_reaction_signature", lambda self, include_cursor=False: ("sig",)
+    )
+    monkeypatch.setattr(
+        Desktop,
+        "_wait_for_input_reaction",
+        lambda self, baseline, include_cursor=False: None,
+    )
     with pytest.raises(ValueError):
         desktop.shortcut("ctrl++")
     send.assert_not_called()
     desktop.shortcut("ctrl+comma")
-    send.assert_called_once_with("{ctrl},", interval=0.01)
+    # waitTime=0: the reaction wait replaces the primitive layer's fixed
+    # 0.5s trailing settle (#44).
+    send.assert_called_once_with("{ctrl},", interval=0.01, waitTime=0)
 
 
 @pytest.mark.parametrize("locs", [[[100]], [[1, 2, 3]], [{"x": 1}], [[10, 10], [5]]])

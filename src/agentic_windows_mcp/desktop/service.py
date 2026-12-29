@@ -1950,28 +1950,42 @@ class Desktop:
             uia.SetCursorPos(x, y)
             return
         self._check_uipi_point(x, y, "Click")
+        # Reaction baseline sampled before the click so the focus/foreground
+        # change it causes is the reaction the wait observes (#44). The
+        # primitives get waitTime=0: their default trailing sleep is the
+        # fixed 0.5s settle #43 item 2 meant to replace — it lived in
+        # uia/core.py (OPERATION_WAIT_TIME), below the service layer item 2
+        # rewired, so Click kept paying it on every call (W-019).
+        reaction_baseline = self._reaction_signature()
+        delivered = False
         match button:
             case "left":
                 if clicks >= 2:
                     dbl_wait = uia.GetDoubleClickTime() / 2000.0
                     for i in range(clicks):
                         owner.checkpoint_current()
-                        uia.Click(x, y, waitTime=dbl_wait if i < clicks - 1 else 0.5)
+                        uia.Click(x, y, waitTime=dbl_wait if i < clicks - 1 else 0)
                         owner.record_step_current()
+                        delivered = True
                 else:
                     owner.checkpoint_current()
-                    uia.Click(x, y)
+                    uia.Click(x, y, waitTime=0)
                     owner.record_step_current()
+                    delivered = True
             case "right":
                 for _ in range(clicks):
                     owner.checkpoint_current()
-                    uia.RightClick(x, y)
+                    uia.RightClick(x, y, waitTime=0)
                     owner.record_step_current()
+                    delivered = True
             case "middle":
                 for _ in range(clicks):
                     owner.checkpoint_current()
-                    uia.MiddleClick(x, y)
+                    uia.MiddleClick(x, y, waitTime=0)
                     owner.record_step_current()
+                    delivered = True
+        if delivered:
+            self._wait_for_input_reaction(reaction_baseline)
 
     # Strings longer than this typed via clipboard paste instead of
     # per-key SendKeys. SendKeys at high cadence loses keystrokes on
@@ -2008,12 +2022,16 @@ class Desktop:
         x, y = loc
         self._validate_screen_point(x, y)
         self._check_uipi_point(x, y, "Type")
-        # Reaction baseline for the clear settle (#43 item 2): sampled
-        # before the click so the focus change the click causes is the
-        # reaction the wait observes.
-        reaction_baseline = self._reaction_signature() if clear else None
-        uia.Click(x, y)
+        # Reaction baseline sampled before the focus click so the focus
+        # change it causes is the reaction the wait observes (#43 item 2,
+        # extended to every Type path by #44: this click used to pay the
+        # primitive layer's fixed 0.5s trailing settle, which was also the
+        # only thing guaranteeing focus had landed before the secure-field
+        # check and the typing below).
+        reaction_baseline = self._reaction_signature()
+        uia.Click(x, y, waitTime=0)
         owner.record_step_current()
+        self._wait_for_input_reaction(reaction_baseline)
         # Secure fields (#15): when the click landed in a password field, the
         # value is never read back (no baseline, no verification read) and
         # the caller is told not to echo the typed text in its result.
@@ -2028,7 +2046,6 @@ class Desktop:
             owner.record_step_current()
         baseline = self._read_focused_text() if verify and not secure_target else None
         if clear:
-            self._wait_for_input_reaction(reaction_baseline)
             owner.checkpoint_current()
             uia.SendKeys("{Ctrl}a", waitTime=0.05)
             owner.record_step_current()
@@ -2141,7 +2158,9 @@ class Desktop:
         """Wait for the UI to react/settle after (or before) input.
 
         Replaces the fixed ``sleep(0.5)`` settles in the type/drag/
-        multi-select chains (#43 item 2): returns as soon as the
+        multi-select chains (#43 item 2) and, since #44, the primitive
+        layer's default trailing settle in the click/shortcut/scroll
+        chains (W-019): returns as soon as the
         foreground/focus signature has reacted and held stable (or was
         already quiescent), and never waits longer than the 0.5s the
         fixed sleep used to cost.  Callers keep their existing
@@ -2213,19 +2232,29 @@ class Desktop:
             self._check_uipi_point(cx, cy, "Scroll")
         if loc:
             self.move(loc)
+        # Each notch used to pay the primitive layer's fixed 0.5s trailing
+        # settle (#44, W-019) — a 10-notch scroll slept 5s. Notches now go
+        # out with waitTime=0 (the primitive's own 0.05s inter-event
+        # interval still paces them) and one reaction wait after the chain
+        # protects the next step, after Shift is released on the
+        # horizontal path.
+        reaction_baseline = self._reaction_signature()
+        delivered = False
         match type:
             case "vertical":
                 match direction:
                     case "up":
                         for _ in range(wheel_times):
                             owner.checkpoint_current()
-                            uia.WheelUp(1)
+                            uia.WheelUp(1, waitTime=0)
                             owner.record_step_current()
+                            delivered = True
                     case "down":
                         for _ in range(wheel_times):
                             owner.checkpoint_current()
-                            uia.WheelDown(1)
+                            uia.WheelDown(1, waitTime=0)
                             owner.record_step_current()
+                            delivered = True
                     case _:
                         return 'Invalid direction. Use "up" or "down".'
             case "horizontal":
@@ -2240,8 +2269,9 @@ class Desktop:
                             )
                             for _ in range(wheel_times):
                                 owner.checkpoint_current()
-                                uia.WheelUp(1)
+                                uia.WheelUp(1, waitTime=0)
                                 owner.record_step_current()
+                                delivered = True
                         finally:
                             owner.input_ledger.release("key:shift")
                     case "right":
@@ -2254,14 +2284,17 @@ class Desktop:
                             )
                             for _ in range(wheel_times):
                                 owner.checkpoint_current()
-                                uia.WheelDown(1)
+                                uia.WheelDown(1, waitTime=0)
                                 owner.record_step_current()
+                                delivered = True
                         finally:
                             owner.input_ledger.release("key:shift")
                     case _:
                         return 'Invalid direction. Use "left" or "right".'
             case _:
                 return 'Invalid type. Use "horizontal" or "vertical".'
+        if delivered:
+            self._wait_for_input_reaction(reaction_baseline)
         return None
 
     def _normalize_drag_duration(self, duration: float | int | str | None) -> float | None:
@@ -2377,8 +2410,12 @@ class Desktop:
         owner = get_controller()
         owner.checkpoint_current()
         self._check_uipi_foreground("Shortcut")
-        uia.SendKeys(sendkeys_str, interval=0.01)
+        # waitTime=0 + reaction wait, same as click() (#44, W-019): the
+        # SendKeys default trailing sleep was a fixed 0.5s settle.
+        reaction_baseline = self._reaction_signature()
+        uia.SendKeys(sendkeys_str, interval=0.01, waitTime=0)
         owner.record_step_current()
+        self._wait_for_input_reaction(reaction_baseline)
 
     def multi_select(self, press_ctrl: bool | str = False, locs: list[tuple[int, int]] = []):
         owner = get_controller()
@@ -2403,7 +2440,10 @@ class Desktop:
             for index, (x, y) in enumerate(points):
                 owner.checkpoint_current()
                 reaction_baseline = self._reaction_signature()
-                uia.Click(x, y, waitTime=0.2)
+                # waitTime=0: the between-clicks reaction wait below is the
+                # settle; the old 0.2 fixed trailing sleep stacked on top of
+                # it (#44, W-019).
+                uia.Click(x, y, waitTime=0)
                 owner.record_step_current()
                 # Settle only between clicks: after the last one there is
                 # no next input to protect, so the old trailing sleep was

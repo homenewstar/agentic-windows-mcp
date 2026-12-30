@@ -129,6 +129,19 @@ class ControlCoordinator:
         self._recovery_driver_stop: threading.Event | None = None
         # Reason of an earned escalation deferred until calls drain.
         self._escalation_pending_reason: str | None = None
+        # Issue #45: set when a recovery handler run leaves the
+        # coordinator stopped (its own stop() raised before start()
+        # could run). While set, recovery_tick/_maybe_recover keep
+        # evaluating retry/escalation despite _stop — without it every
+        # trigger excludes the stopped state and the channel parks
+        # permanently. Cleared by a successful start(). _stopping
+        # distinguishes an intentional stop() (lifespan shutdown) from
+        # the recovery-internal stop() that parked us: stop() sets it,
+        # start() clears it, and _maybe_recover clears it again when
+        # it records the park, so a later intentional stop() re-arms
+        # the shutdown gate.
+        self._recovery_parked = False
+        self._stopping = False
         # When the coordinator entered "unavailable" (monotonic), or None
         # while it is in any other state. A latched unavailable that the
         # worker loop's rehook recovery could not clear becomes a recovery
@@ -365,6 +378,10 @@ class ControlCoordinator:
                 self.health_recovery and self._escalation_handler
             ),
             "escalation_pending": bool(self._escalation_pending_reason),
+            # Issue #45: the last recovery handler run left the
+            # coordinator stopped; retry/escalation evaluation is
+            # being driven from the parked state (see _maybe_recover).
+            "recovery_parked": bool(self._recovery_parked),
             "recovery_events": list(self._recovery_events[-5:]),
             # Latch diagnostics: why a non-wedged "unavailable" is being
             # held — an emergency fault latch, and any AI input holds the
@@ -484,7 +501,13 @@ class ControlCoordinator:
         driver thread calls this on a cadence; tests drive it directly.
         Returns True when an attempt or escalation was recorded.
         """
-        if not self.enabled or self._stop.is_set():
+        if not self.enabled:
+            return False
+        # Issue #45: a parked coordinator (handler teardown failed,
+        # _stop left set) must keep evaluating retry/escalation while
+        # idle — that evaluation is the only path out. An intentional
+        # stop() sets _stopping and still parks the tick for good.
+        if self._stop.is_set() and not (self._recovery_parked and not self._stopping):
             return False
         if self._emergency:
             self._mark_unavailable()
@@ -497,10 +520,13 @@ class ControlCoordinator:
         while this start() generation runs. The handler the tick may
         invoke restarts the coordinator (stop()+start()), which sets
         this generation's stop event — the loop then exits and the new
-        start()'s driver takes over."""
+        start()'s driver takes over. Issue #45: the loop exits ONLY on
+        its captured stop event, never on _stop itself — a driver
+        re-established after a failed handler teardown must keep
+        ticking while the coordinator sits parked in the stopped
+        state, and stop() always sets the captured event, so
+        intentional shutdown still reaps the driver."""
         while not stop_event.wait(1.0):
-            if self._stop.is_set():
-                return
             try:
                 self.recovery_tick()
             except Exception:
@@ -516,11 +542,11 @@ class ControlCoordinator:
         # a momentarily healthy poll does not disprove that record, so
         # this check precedes the trigger and cooldown gates.
         pending_reason = self._escalation_pending_reason
-        if (
-            pending_reason is not None
-            and not self._active_calls
-            and not self._stop.is_set()
-        ):
+        if pending_reason is not None and not self._active_calls:
+            # Issue #45: no _stop exclusion here — an escalation earned
+            # before a handler teardown parked the coordinator must
+            # still fire once calls drain; the record already proved
+            # in-process recovery cannot clear the fault.
             return self._escalate(pending_reason, trigger="deferred")
         # Two triggers share the same scoped handler (a restart of the
         # input monitor/watchdog threads via stop()+start()):
@@ -541,13 +567,45 @@ class ControlCoordinator:
             >= _UNAVAILABLE_LATCH_GRACE_SECONDS
             and not self._stop.is_set()
         )
-        if not (health.get("wedged") or latched):
+        # Issue #45: the parked state is a trigger of its own. A
+        # handler run that raised inside stop() leaves _stop set,
+        # which excludes both triggers above and (before this fix)
+        # every future evaluation — the channel parked permanently
+        # with the failure counter stuck below the escalation
+        # threshold. While parked, ticks keep re-attempting recovery
+        # on the same cooldown and evaluate escalation outside the
+        # trigger/cooldown gates below.
+        parked = self._recovery_parked and self._stop.is_set() and not self._stopping
+        if not (health.get("wedged") or latched or parked):
             return False
+        if parked:
+            # Escalation arithmetic is evaluated even inside the
+            # cooldown: the record may already prove in-process
+            # recovery cannot clear the fault (e.g. the failure that
+            # parked us was the second in the window), and waiting
+            # out a cooldown to say so only extends the outage.
+            reason = self._escalation_reason()
+            if reason is not None:
+                if self._active_calls:
+                    self._escalation_pending_reason = reason
+                    return True
+                if not self._recovery_lock.acquire(blocking=False):
+                    return False
+                try:
+                    return self._escalate(reason, trigger="parked_recovery")
+                finally:
+                    self._recovery_lock.release()
         if time.monotonic() - self._last_recovery_at < 120.0:
             return False
         if not self._recovery_lock.acquire(blocking=False):
             return False
-        trigger = "wedged" if health.get("wedged") else "unavailable_latch"
+        trigger = (
+            "wedged"
+            if health.get("wedged")
+            else "unavailable_latch"
+            if latched
+            else "parked_recovery"
+        )
         try:
             self._last_recovery_at = time.monotonic()
             # Issue #25: once the record proves thread restarts cannot
@@ -583,6 +641,40 @@ class ControlCoordinator:
             event["at_monotonic"] = round(self._last_recovery_at, 1)
             with self._lock:
                 self._recovery_events.append(event)
+            # Issue #45 (A): a handler run must never leave the
+            # coordinator silently parked. If it ended stopped —
+            # stop() raised before start() could run, or the handler
+            # stopped without restarting — try to re-arm immediately:
+            # the monitor thread that outlived the join timeout may
+            # have exited since, in which case start() succeeds and
+            # the channel is back. If re-arming fails, record the
+            # park so ticks keep evaluating (B) and make sure a
+            # recovery driver survives to drive them (C).
+            if self._stop.is_set() and not self._rearm_after_handler():
+                self._recovery_parked = True
+                # This stop was recovery-internal, not a shutdown:
+                # clear the shutdown gate stop() set, so parked
+                # evaluation proceeds. A later intentional stop()
+                # sets it again.
+                self._stopping = False
+                if not failed:
+                    # The handler "succeeded" yet left the channel
+                    # stopped and un-rearmable: that is a failed
+                    # recovery for escalation purposes, or parked
+                    # retries could loop forever below threshold.
+                    self._failed_recovery_at.append(self._last_recovery_at)
+                self._ensure_recovery_driver()
+                # Issue #45 (B): handler teardown failure is the
+                # Class C native-wedge signature — evaluate
+                # escalation now, outside the trigger/cooldown
+                # gates, instead of waiting for a future trigger
+                # the parked state would have excluded anyway.
+                reason = self._escalation_reason()
+                if reason is not None:
+                    if self._active_calls:
+                        self._escalation_pending_reason = reason
+                    else:
+                        return self._escalate(reason, trigger=trigger)
             logger.warning("Control channel recovery attempt: %s", event)
             from agentic_windows_mcp.infrastructure.trace import record_event
 
@@ -595,6 +687,59 @@ class ControlCoordinator:
         finally:
             self._recovery_lock.release()
         return True
+
+    def _ensure_recovery_driver(self) -> None:
+        """Issue #45 (C): keep a recovery driver alive while parked.
+
+        stop() retires the current generation's driver; when the
+        handler then fails, nothing ticks recovery_tick() and the
+        ladder freezes. Re-establish the driver so parked retry /
+        escalation evaluation continues while idle. No-op when
+        recovery is unarmed or a driver is already running (the
+        surviving-driver case after a successful re-arm).
+        """
+        if not (self.health_recovery and self._recovery_handler):
+            return
+        driver = self._recovery_driver
+        if (
+            driver is not None
+            and driver.is_alive()
+            and self._recovery_driver_stop is not None
+            and not self._recovery_driver_stop.is_set()
+        ):
+            return
+        # A live driver whose stop event is already set is a retiring
+        # generation (stop() ran inside the handler): it exits on its
+        # captured event, so spawn its replacement now rather than
+        # leaving the new generation driverless.
+        driver_stop = threading.Event()
+        self._recovery_driver_stop = driver_stop
+        self._recovery_driver = threading.Thread(
+            target=self._recovery_loop,
+            args=(driver_stop,),
+            name="agentic-windows-mcp-recovery",
+            daemon=True,
+        )
+        self._recovery_driver.start()
+
+    def _rearm_after_handler(self) -> bool:
+        """Issue #45 (A): try to restart a coordinator a recovery
+        handler left stopped. Returns True when the coordinator is
+        running again (park cleared by start()). A monitor thread
+        that genuinely outlived its join timeout makes start()
+        raise; that is the parked case the caller records — never
+        propagate it into the recovery bookkeeping.
+        """
+        try:
+            self.start()
+        except Exception:
+            logger.warning(
+                "Recovery handler left the coordinator stopped and "
+                "re-arming failed; parked recovery evaluation continues",
+                exc_info=True,
+            )
+            return False
+        return not self._stop.is_set()
 
     def _snapshot_locked(self, now: float) -> dict:
         state = (
@@ -844,6 +989,10 @@ class ControlCoordinator:
         self.input_ledger.release_all()
         self.input_ledger.enable()
         self._emergency = False
+        # Issue #45: a successful start() ends any parked recovery
+        # state and any shutdown in progress.
+        self._recovery_parked = False
+        self._stopping = False
         self._fast_takeover = False
         self._fast_pending = False
         self._rotating = False
@@ -861,16 +1010,7 @@ class ControlCoordinator:
         # ladder must not depend on ControlStatus polls (see
         # recovery_tick). Armed-ness is read here, at start() time,
         # matching how the lifespan registers the handlers first.
-        if self.health_recovery and self._recovery_handler:
-            driver_stop = threading.Event()
-            self._recovery_driver_stop = driver_stop
-            self._recovery_driver = threading.Thread(
-                target=self._recovery_loop,
-                args=(driver_stop,),
-                name="agentic-windows-mcp-recovery",
-                daemon=True,
-            )
-            self._recovery_driver.start()
+        self._ensure_recovery_driver()
         with self._lock:
             now = time.monotonic()
             # A new server must not impose a cooldown without physical input.
@@ -888,6 +1028,12 @@ class ControlCoordinator:
             self.input_ledger.block_new()
             self.input_ledger.release_all()
             return
+        # Issue #45: mark the shutdown gate before publishing the
+        # stop. A recovery-internal stop() is un-marked by
+        # _maybe_recover if the handler parks; a lifespan stop()
+        # keeps the gate set so parked evaluation cannot resurrect
+        # the coordinator during shutdown.
+        self._stopping = True
         self._stop.set()  # Publish shutdown before revoking input permissions.
         self._suppress = False
         self._deadline = 0.0

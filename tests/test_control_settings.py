@@ -126,6 +126,7 @@ def test_disabled_start_status_and_cleanup(monkeypatch):
             "recovery_enabled": False,
             "escalation_armed": False,
             "escalation_pending": False,
+            "recovery_parked": False,
             "recovery_events": [],
             "emergency": False,
             "pending_holds": ["key"],

@@ -252,6 +252,8 @@ idle_timeout_seconds = 10
 
 Toàn bộ thư mục config có thể dời đi bằng biến môi trường `AGENTIC_WINDOWS_MCP_CONFIG_DIR`. File metrics sử dụng (`usage-stats.json`) nằm cùng thư mục này — xem mục *Metrics sử dụng tích hợp sẵn* ở trên.
 
+**Một chủ điều khiển cho mỗi desktop.** Chạy hai instance server cùng armed lớp điều khiển trên một desktop (ví dụ server standalone cộng một bản đóng gói trong ứng dụng khác) được dung thứ nhưng không được hỗ trợ đầy đủ: mỗi instance cài hook input và overlay riêng, và chúng có thể gây nhiễu lẫn nhau. Cấu hình khuyến nghị là một chủ điều khiển tại một thời điểm. Khi tình huống này xảy ra, `ControlStatus` báo `health.dual_instance: true` (kèm `dual_instance_age_seconds`) và server ghi log cảnh báo — chỉ phát hiện; không instance nào bị từ chối hay hạ cấp.
+
 ---
 
 ## 🔌 Kết nối các AI Agent

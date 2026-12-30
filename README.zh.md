@@ -232,6 +232,8 @@ policy = "strict"        # relaxed | balanced | strict
 idle_timeout_seconds = 10
 ```
 
+**每个桌面一个控制所有者。** 在同一桌面上运行两个都启用控制平面的服务器实例(例如独立服务器加上另一个应用中捆绑的副本)是被容忍的，但并非完全受支持:每个实例都会安装自己的输入钩子和覆盖层，它们可能相互干扰。建议的配置是同一时间只有一个控制所有者。发生这种情况时，`ControlStatus` 会报告 `health.dual_instance: true`(附带 `dual_instance_age_seconds`)，服务器会记录警告——仅检测;不会拒绝或降级任何实例。
+
 ---
 
 ## 🔌 连接你的 AI 智能体

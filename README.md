@@ -251,6 +251,8 @@ idle_timeout_seconds = 10
 
 The whole config directory can be relocated with the `AGENTIC_WINDOWS_MCP_CONFIG_DIR` environment variable. The usage metrics file (`usage-stats.json`) lives in the same directory — see *Usage metrics built in* above.
 
+**One control owner per desktop.** Running two server instances that both arm the control plane on the same desktop (for example a standalone server plus a copy bundled inside another app) is tolerated but not fully supported: each instance installs its own input hooks and overlay, and they can interfere. One control owner at a time is the recommended configuration. When it happens, `ControlStatus` reports `health.dual_instance: true` (with `dual_instance_age_seconds`) and the server logs a warning — detection only; neither instance is refused or degraded.
+
 ---
 
 ## 🔌 Connect your AI agent

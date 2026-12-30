@@ -127,6 +127,9 @@ def test_disabled_start_status_and_cleanup(monkeypatch):
             "escalation_armed": False,
             "escalation_pending": False,
             "recovery_parked": False,
+            # Issue #46: disabled coordinator never arms presence.
+            "dual_instance": False,
+            "dual_instance_age_seconds": None,
             "recovery_events": [],
             "emergency": False,
             "pending_holds": ["key"],

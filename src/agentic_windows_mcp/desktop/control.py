@@ -16,6 +16,7 @@ from agentic_windows_mcp.desktop.control_context import (
     get_step_count,
 )
 from agentic_windows_mcp.desktop.control_ledger import InputLedger
+from agentic_windows_mcp.desktop.control_presence import DualInstanceDetector
 from agentic_windows_mcp.desktop import control_hooks
 from agentic_windows_mcp.desktop.control_worker import run_control_worker
 from agentic_windows_mcp.desktop.control_win32 import (
@@ -57,7 +58,13 @@ class ControlBlocked(RuntimeError):
 
 
 class ControlCoordinator:
-    def __init__(self, mouse_takeover_units: int = 500, mouse_takeover_pixels: int = 500):
+    def __init__(
+        self,
+        mouse_takeover_units: int = 500,
+        mouse_takeover_pixels: int = 500,
+        *,
+        presence_detector: DualInstanceDetector | None = None,
+    ):
         self.mouse_takeover_units = mouse_takeover_units
         self.mouse_takeover_pixels = mouse_takeover_pixels  # Legacy config; no pixel fallback.
         # Set once by the server lifespan before any tools or hooks start.
@@ -142,6 +149,13 @@ class ControlCoordinator:
         # the shutdown gate.
         self._recovery_parked = False
         self._stopping = False
+        # Issue #46: dual-instance control-plane detection, detect +
+        # surface only. Armed by start() once the monitor is up;
+        # presence is process-lifetime, so stop() deliberately does
+        # not disarm it — a recovery stop()/start() pair must neither
+        # release the slot (a peer could claim it mid-restart) nor
+        # re-claim it (which could read as a second instance).
+        self._presence = presence_detector or DualInstanceDetector()
         # When the coordinator entered "unavailable" (monotonic), or None
         # while it is in any other state. A latched unavailable that the
         # worker loop's rehook recovery could not clear becomes a recovery
@@ -382,6 +396,17 @@ class ControlCoordinator:
             # coordinator stopped; retry/escalation evaluation is
             # being driven from the parked state (see _maybe_recover).
             "recovery_parked": bool(self._recovery_parked),
+            # Issue #46: another server process has also armed the
+            # control plane on this desktop (slot-mutex presence,
+            # confirmed on consecutive probes). Detect + surface
+            # only — no refusal, no gate change. Age is seconds
+            # since confirmation, None while single.
+            "dual_instance": self._presence.dual_instance,
+            "dual_instance_age_seconds": (
+                round(age, 1)
+                if (age := self._presence.dual_age_seconds()) is not None
+                else None
+            ),
             "recovery_events": list(self._recovery_events[-5:]),
             # Latch diagnostics: why a non-wedged "unavailable" is being
             # held — an emergency fault latch, and any AI input holds the
@@ -1011,6 +1036,10 @@ class ControlCoordinator:
         # recovery_tick). Armed-ness is read here, at start() time,
         # matching how the lifespan registers the handlers first.
         self._ensure_recovery_driver()
+        # Issue #46: claim dual-instance presence now that the
+        # monitor is up. Idempotent across generation restarts and
+        # never raises — detection failure must not break arming.
+        self._presence.arm()
         with self._lock:
             now = time.monotonic()
             # A new server must not impose a cooldown without physical input.

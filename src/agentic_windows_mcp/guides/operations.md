@@ -34,6 +34,14 @@
 - `escalation_armed` / `escalation_pending` — whether repeated failed
   recoveries have earned a process self-exit, and whether it is
   deferred because a call is in flight.
+- `dual_instance` / `dual_instance_age_seconds` — another server
+  process has also armed the control plane on this desktop (its own
+  input hooks and overlay), and for how long that has been
+  confirmed. Two instances driving one desktop is tolerated but not
+  fully supported — they can interfere, and faults during dual
+  operation should be read with that in mind. One control owner at
+  a time is the recommended configuration. Detection only: neither
+  instance is refused or degraded.
 
 ## Recovery discipline
 
